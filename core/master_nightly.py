@@ -160,7 +160,7 @@ def run_nightly_batch():
                     f"{jobs_str}"
                     f"   ━━━━━━━━━━━━━━━━\n"
                     f"   ∑ *Total Staging*: 🟢+{total_ins} | 🔵~{total_upd}"
-                    f"🏗️ *Procedures (DW):*\n"
+                    f"\n\n🏗️ *Procedures (DW):*\n"
                     f"{procs_str}"
                 )
                 report_blocks.append(block)
