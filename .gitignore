@@ -1,8 +1,10 @@
 __pycache__
 .venv
 
-logs/
-!logs/.gitkeep
+nightly_logs/
+!nightly_logs/.gitkeep
+
+datamat.log
 
 data/
 !data/.gitkeep
