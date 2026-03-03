@@ -1,62 +1,6 @@
-from dataclasses import dataclass
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Any
 import os
-
-@dataclass
-class Job:
-    """
-    Define a estrutura de um Job de extração para a Staging Area.
-    Cada instância desta classe representa uma fonte de dados a ser processada.
-    """
-    # --- Identificação Mapeamento ---
-    name: str
-    type: str
-    map_id: str
-
-    # --- Configuração de Destino ---
-    db_name: str
-    table: str
-
-    # --- Parâmetros gerais ---
-    params: Optional[Dict[str, Any]] = None
-    param_matrix: Optional[Dict[str, List[Any]]] = None
-    incremental_config: Optional[Dict[str, Any]] = None 
-        # Exemplo: {
-        #    "enabled": True, 
-        #    "days_to_load": 7, 
-        #    "date_param_start": "dataInicial", 
-        #    "date_param_end": "dataFinal",
-        #    "date_filter_field": "tipoFiltro",  # Opcional (solicitado)
-        #    "date_filter_value": "V"            # Opcional (solicitado)
-        # }
-    merge_mode: str = "legacy"  # "legacy" (padrão, seguro) ou "iodku" (rápido, exige Unique Key)
-
-    # --- Parâmetros Específicos por Tipo de Adapter ---
-    # API
-    endpoint: Optional[str] = None
-    auth: Optional[Dict[str, Any]] = None
-    paging: Optional[Dict[str, Any]] = None
-    data_path: Optional[str] = None
-    detail_data_path: Optional[str] = None
-    enrich_by_id: bool = False
-    enrichment_strategy: str = 'sequential'  # Estratégia: 'concurrent' ou 'sequential'
-    requests_per_minute: Optional[int] = 60  # Limite de requisições para a extração principal
-    enrichment_requests_per_minute: Optional[int] = None # Limite para o enriquecimento (se None, usa o principal)
-    delay_between_pages_ms: Optional[int] = None
-    max_passes: int = 1
-    truncate: bool = False  # Flag manual caso você queira forçar na mão
-    full_load_weekday: Optional[int] = None # Agendamento Automático (0=Seg, 6=Dom). Ex: 6 para rodar Full todo domingo.
-    id_key: str = "id"  # Define o padrão como "id", mas permite mudar para "sku", "uuid", etc.
-
-    # Arquivo (File)
-    file: Optional[str] = None
-    sheet: Optional[str] = None
-    delimiter: Optional[str] = ';'
-
-    # Banco de Dados (DB)
-    source_url: Optional[str] = None
-    query: Optional[str] = None
-
+from core.models import Job
 
 # ===================================================================
 # DEFINIÇÃO DOS JOBS DE EXTRAÇÃO (CARGA PARA STAGING AREA)
@@ -105,43 +49,10 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
-        merge_mode="iodku"
+        truncate=True
     ),
 
     # ========= CONTAS ========= #
-    # Job(
-    #     name="Carga STG Bling Contas a Pagar", # depois tirar porque já está em 2026
-    #     map_id="map_bling_contas_pagar",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_ContasPagar",
-    #     endpoint="contas/pagar",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     delay_between_pages_ms=500, 
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    #     full_load_weekday=6,
-    #     truncate=False,
-    #     #merge_mode="iodku",
-    #     params={
-    #         "dataVencimentoInicial": "2025-01-01",
-    #         "dataVencimentoFinal": "2025-12-31",
-    #     },
-    #     param_matrix={ "situacao": [1, 2, 3, 4, 5] },
-    #     incremental_config={
-    #         "enabled": True,
-    #         "date_param_start": "dataVencimentoInicial",
-    #         "date_param_end": "dataVencimentoFinal",
-    #         "days_to_load": 90
-    #     }
-    # ),  
-
     Job(
         name="Carga STG Bling Contas a Pagar",
         map_id="map_bling_contas_pagar",
@@ -158,57 +69,16 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        # full_load_weekday=6,
-        # truncate=False,
-        # merge_mode="iodku",
-        params={
-            "dataVencimentoInicial": "2026-01-01",  # Já pega tudo pra frente 
-        },
+        params={ "dataVencimentoInicial": "2026-01-01" }, # Já pega tudo pra frente 
         param_matrix={ "situacao": [1, 2, 3, 4, 5] },
-        incremental_config={
-            "enabled": False,
+        full_load_config={
+            "weekday": 6, # Domingo
+            "truncate": True,
+            "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataVencimentoInicial",
             "date_param_end": "dataVencimentoFinal",
-            "days_to_load": 90
-        }
+        },
     ),  
-
-    # Job(
-    #     name="Carga STG Bling Contas a Receber",
-    #     map_id="map_bling_contas_receber",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_ContasReceber",
-    #     endpoint="contas/receber",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    #     full_load_weekday=6, 
-    #     truncate=False,
-    #     # merge_mode="iodku",
-    #     max_passes=1,
-    #     params={
-    #         "tipoFiltroData": "V",
-    #         "dataInicial": "2025-01-01",
-    #         "dataFinal": "2025-12-31",
-    #     },
-    #     param_matrix={
-    #         "situacoes[]": [1, 2, 3, 4, 5],
-    #     },
-    #     incremental_config={
-    #         "enabled": True,
-    #         "date_param_start": "dataInicial",
-    #         "date_param_end": "dataFinal",
-    #         "date_filter_field": "tipoFiltroData",
-    #         "date_filter_value": "V",
-    #         "days_to_load": 90
-    #     }
-    # ),
 
     Job(
         name="Carga STG Bling Contas a Receber",
@@ -221,28 +91,26 @@ JOBS: List[Job] = [
         paging=PAGING,
         enrich_by_id=True,
         enrichment_strategy='sequential',
-        data_path= "data",
+        data_path="data",
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
         max_passes=1,
-        # merge_mode="iodku",
         params={
             "tipoFiltroData": "V",
             "dataInicial": "2026-01-01",
             "dataFinal": "2026-12-31",
         },
-        param_matrix={
-            "situacoes[]": [1, 2, 3, 4, 5],
-        },
-        incremental_config={
-            "enabled": False,
+        param_matrix={ "situacoes[]": [1, 2, 3, 4, 5] },
+        full_load_config={
+            "weekday": 6, # Domingo
+            "truncate": False,
+            "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataInicial",
             "date_param_end": "dataFinal",
-            "date_filter_field": "tipoFiltroData",
-            "date_filter_value": "V",
-            "days_to_load": 90
-        }
+            "date_filter_param": "tipoFiltroData",
+            "date_filter_value": "V"
+        },
     ),
 
     Job(
@@ -271,8 +139,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
-        merge_mode="iodku",
+        truncate=True
     ),
 
 
@@ -292,6 +159,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
+        truncate=True
     ),
 
     # # ========= NOTA FISCAL ========= #
@@ -314,7 +182,7 @@ JOBS: List[Job] = [
         truncate=False,
         # merge_mode="iodku",
         params={
-            "dataEmissaoInicial": "2026-01-01",
+            "dataEmissaoInicial": "2025-01-01",
             # "dataEmissaoFinal": "2025-12-31",
         },
         param_matrix={
@@ -322,12 +190,19 @@ JOBS: List[Job] = [
             "tipo": [0, 1]
         },
         incremental_config={
-            "enabled": False,
+            "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
             # "date_filter_value": "V",
-            "days_to_load": 90
-        }
+            "days_to_load": 30
+        },
+        full_load_config={
+            "weekday": 6,
+            "truncate": False,
+            "years": [2025, 2026],
+            "date_param_start": "dataEmissaoInicial",
+            "date_param_end": "dataEmissaoFinal",
+        },
     ),
 
     Job(
@@ -349,7 +224,7 @@ JOBS: List[Job] = [
         truncate=False,
         # merge_mode="iodku",
         params = {
-            "dataEmissaoInicial" : "2026-01-01",
+            "dataEmissaoInicial" : "2025-01-01",
             # "dataEmissaoFinal" : "2020-12-31"
         },
         param_matrix={
@@ -357,11 +232,18 @@ JOBS: List[Job] = [
             "tipo": [0, 1]
         },
         incremental_config={
-            "enabled": False,
+            "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 90
-        }
+            "days_to_load": 30
+        },
+        full_load_config={
+            "weekday": 6,
+            "truncate": False,
+            "years": [2025, 2026],
+            "date_param_start": "dataEmissaoInicial",
+            "date_param_end": "dataEmissaoFinal",
+        },
     ),
 
     # Job(
@@ -419,15 +301,22 @@ JOBS: List[Job] = [
             "tipo": [0, 1]
         },
         params = {
-        "dataEmissaoInicial" : "2026-01-01",
+        "dataEmissaoInicial" : "2025-01-01",
         # "dataEmissaoFinal" : "2026-12-31"
         },
         incremental_config={
-            "enabled": False,
+            "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 90
-        }
+            "days_to_load": 30
+        },
+        full_load_config={
+            "weekday": 6,
+            "truncate": False,
+            "years": [2025, 2026],
+            "date_param_start": "dataEmissaoInicial",
+            "date_param_end": "dataEmissaoFinal",
+        },
     ),
 
     Job(
@@ -453,15 +342,22 @@ JOBS: List[Job] = [
             "tipo": [0, 1]
         },
         params = {
-        "dataEmissaoInicial" : "2026-01-01",
+        "dataEmissaoInicial" : "2025-01-01",
         # "dataEmissaoFinal" : "2025-12-31"
         },
         incremental_config={
-            "enabled": False,
+            "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 90
-        }
+            "days_to_load": 30
+        },
+        full_load_config={
+            "weekday": 6,
+            "truncate": False,
+            "years": [2025, 2026],
+            "date_param_start": "dataEmissaoInicial",
+            "date_param_end": "dataEmissaoFinal",
+        },
     ),
 
     # Job(
@@ -507,9 +403,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
-        truncate=False,
-        merge_mode="iodku",
+        truncate=True,
         params = { 
             "criterio" : 5, 
             # "tipo" : "T" , 
@@ -533,9 +427,8 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
-        truncate=False,
-        merge_mode="iodku",
+        truncate=True,
+
     ),
 
     Job(
@@ -553,47 +446,8 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
-        truncate=False,
-        merge_mode="iodku",
+        truncate=True,
     ),
-
-    # Job(
-    #     name="Carga STG Bling Produtos Fornecedor",
-    #     map_id="map_bling_produto_fornecedor",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_ProdutoFornecedor",
-    #     endpoint="produtos/fornecedores",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    #     full_load_weekday=6,
-    #     truncate=False,
-    #     merge_mode="iodku",
-    # ),
-
-    # Job(
-    #     name="Carga STG Bling Produtos Tributacao",
-    #     map_id="map_bling_produto_tributacao",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_ProdutoTributacao",
-    #     endpoint="produtos",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    # ),
 
     # ========= CONTATO ========= #
     Job(
@@ -611,9 +465,8 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        merge_mode="iodku",
-        full_load_weekday=6,
-        params={ "criterio" : 1}
+        params={ "criterio" : 1},
+        truncate=True
     ),
 
     Job(
@@ -631,6 +484,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
+        truncate=True
     ),
 
     Job(
@@ -644,22 +498,21 @@ JOBS: List[Job] = [
         paging=PAGING,
         data_path= "data",
         requests_per_minute=180,
-        merge_mode="iodku",
+        truncate=True
     ),
 
-    Job(
-        name="Carga STG Bling Contato Consumidor Final",
-        map_id="map_bling_contato_consumidor_final",
-        type="api",
-        db_name="DB_STG_NAME",
-        table="tbSTG_BLING_Contatos",
-        endpoint="contatos/consumidor-final",
-        auth=BLING_OAUTH_CONFIG,
-        data_path= "data",
-        requests_per_minute=180,
-        merge_mode="iodku",
-        params={ "criterio" : 1}
-    ),
+    # Job(
+    #     name="Carga STG Bling Contato Consumidor Final",
+    #     map_id="map_bling_contato_consumidor_final",
+    #     type="api",
+    #     db_name="DB_STG_NAME",
+    #     table="tbSTG_BLING_Contatos",
+    #     endpoint="contatos/consumidor-final",
+    #     auth=BLING_OAUTH_CONFIG,
+    #     data_path= "data",
+    #     requests_per_minute=180,
+    #     params={ "criterio" : 1}
+    # ),
 
     # ========= NATUREZA OPERACAO ========= #
     Job(
@@ -673,6 +526,7 @@ JOBS: List[Job] = [
         paging=PAGING,
         data_path= "data",
         requests_per_minute=180,
+        truncate=True
     ),
 
     # ========= VENDEDORES ========= #
@@ -691,7 +545,8 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        params = { "situacaoContato" : "T"}
+        params = { "situacaoContato" : "T"},
+        truncate=True
     ),
 
    # ========= PEDIDOS ========= #
@@ -832,58 +687,8 @@ JOBS: List[Job] = [
 ]
 
 # ===================================================================
-# DEFINIÇÃO DOS OBJETOS DO DATA WAREHOUSE (Views, Procs, Functions)
+# DEFINIÇÃO DAS PROCEDURES DE CARGA
 # ===================================================================
-# Esta lista define a ORDEM DE CRIAÇÃO/ATUALIZAÇÃO dos objetos no banco.
-# Grupos são executados em sequência para garantir que as dependências
-# sejam resolvidas corretamente. (ex: funções, depois views, depois procs).
-
-DW_OBJECTS = [
-    # --- GRUPO 1: Funções e Views base ---
-    # Estes objetos não têm dependências ou dependem apenas de tabelas.
-    # [
-        #{"db_name": "DB_DW_NAME", "file": "procedures/spCarga_DimContaFinanceira.sql"},
-    #     {"db_name": "DB_DW_NAME", "file": "views/vw_base_clientes.sql"},
-    # ],
-    # # --- GRUPO 2: Views que dependem do Grupo 1 ---
-    # [
-    #     {"db_name": "DB_DW_NAME", "file": "views/vw_pedidos_enriquecidos.sql"},
-    # ],
-    # # --- GRUPO 3: Procedures que dependem das Views ---
-    # [
-    #     {"db_name": "DB_DW_NAME", "file": "procedures/sp_carga_inicial.sql"},
-    # ]
-]
-
-
-# ===================================================================
-# DEFINIÇÃO DAS PROCEDURES DE CARGA (Ordem de Execução)
-# ===================================================================
-# Esta lista define a ORDEM de EXECUÇÃO das procedures de carga de dados.
-# PROCS = [
-#       # GRUPO 1: Carga das Tabelas de Dimensão.
-#     # [
-#     #     {
-#     #         "name": "spCarga_DimDREFormatos", # Nome da procedure no banco
-#     #         # Configuração incremental opcional
-#     #         "incremental_config": {
-#     #             "enabled": True,
-#     #             "date_column": "DataReferencia", # Coluna de data na tabela STG
-#     #             "days_to_load": 30
-#     #         }
-#     #     },
-#     #     # Exemplo de uma procedure que sempre fará carga completa
-#         # {"name": "spSetup_DimTempo('2015-01-01', '2035-12-31')"},
-#         # {"name": "spSetup_DimCfop()"},
-#         {"name": "spCarga_MainDW", "sql": "spCarga_MainDW"}
-    
-#     # ]
-# ]
-
-PROC_GRP_GERAL = [
-    {"name": "spCarga_MainDW", "sql": "spCarga_MainDW", "use_out_params": False},
-]
-
-PROCS = [
-    PROC_GRP_GERAL
-]
+# Esta lista define as procedures de carga de dados.
+PROC_GRP_GERAL = [ {"name": "spCarga_MainDW", "sql": "spCarga_MainDW", "use_out_params": False} ]
+PROCS = [ PROC_GRP_GERAL ]
