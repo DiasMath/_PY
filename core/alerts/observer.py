@@ -48,10 +48,20 @@ class PipelineObserver:
 
     def notify_system_event(self, subject: str, message: str, is_error: bool = False, parse_mode: str = "HTML"):
         """
-        Notifica eventos de infraestrutura (Ex: Backup, Limpeza de Logs, etc) via Telegram.
+        Notifica eventos de infraestrutura via Telegram, incorporando o Assunto (subject).
         """
-        # Envia diretamente pelo Telegram (não há mais lógica paralela de e-mail)
-        self.telegram.send(message, parse_mode=parse_mode)
+        # Formata o cabeçalho usando o Subject
+        icone = "🚨" if is_error else "ℹ️"
+        
+        if parse_mode == "HTML":
+            full_message = f"{icone} <b>{subject}</b>\n\n{message}"
+        elif parse_mode == "Markdown":
+            full_message = f"{icone} *{subject}*\n\n{message}"
+        else:
+            full_message = f"{icone} {subject}\n\n{message}"
+
+        # Envia a mensagem completa
+        return self.telegram.send(full_message, parse_mode=parse_mode)
 
 # Instância Singleton para uso fácil no projeto inteiro
 observer = PipelineObserver()

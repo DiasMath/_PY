@@ -132,15 +132,20 @@ class BackupManager:
                 if arquivo_sql.exists(): 
                     arquivo_sql.unlink()
 
-        # 5. Sincronização com Nuvem
-        if BACKUP_ROOT_CLOUD.exists():
-            try:
-                shutil.copytree(pasta_destino, BACKUP_ROOT_CLOUD / pasta_destino.name)
-                self.log("Cópia para Nuvem (Google Drive) concluída", "SUCCESS")
-            except Exception as e:
-                self.log(f"Erro no upload para nuvem: {e}", "ERROR")
-        else:
-            self.log(f"Caminho da nuvem não encontrado: {BACKUP_ROOT_CLOUD}", "WARNING")
+        # 5. Sincronização com Nuvem (Com proteção para Agendador de Tarefas do Windows)
+        try:
+            if BACKUP_ROOT_CLOUD.exists():
+                try:
+                    shutil.copytree(pasta_destino, BACKUP_ROOT_CLOUD / pasta_destino.name)
+                    self.log("Cópia para Nuvem (Google Drive) concluída", "SUCCESS")
+                except Exception as e:
+                    self.log(f"Erro no upload para nuvem: {e}", "ERROR")
+            else:
+                self.log(f"Caminho da nuvem não encontrado: {BACKUP_ROOT_CLOUD}", "WARNING")
+        except PermissionError:
+            self.log("Acesso negado à Nuvem (Permissão no Agendador de Tarefas?). Backup apenas local.", "WARNING")
+        except Exception as e:
+            self.log(f"Erro ao tentar aceder ao caminho da nuvem: {e}", "ERROR")
 
         # 6. Manutenção
         self.limpar_backups_antigos()
@@ -162,7 +167,7 @@ class BackupManager:
     def finalize(self):
         duration = datetime.datetime.now() - self.start_time
         
-        msg = "<b>🛡️ RELATÓRIO DE BACKUP MENSAL</b>\n"
+        msg = "🛡️ RELATÓRIO DE BACKUP MENSAL\n"
         msg += f"📅 Data: {self.start_time.strftime('%d/%m/%Y %H:%M')}\n"
         msg += f"⏱️ Duração: {str(duration).split('.')[0]}\n"
         msg += "-" * 20 + "\n"
@@ -172,19 +177,36 @@ class BackupManager:
         
         msg += "\n" + ("-" * 20) + "\n"
         if self.has_error:
-            msg += "🚨 <b>STATUS: FALHA</b>"
+            msg += "🚨 STATUS: FALHA"
         else:
-            msg += "✅ <b>STATUS: SUCESSO</b>"
+            msg += "✅ STATUS: SUCESSO"
             
         try:
-            observer.notify_system_event(
+            # Captura o resultado em vez de usar múltiplos try/except
+            # Enviando com parse_mode=None para evitar quebras de formatação de HTML do Telegram
+            sucesso_telegram = observer.notify_system_event(
                 subject="Relatório de Backup", 
                 message=msg, 
                 is_error=self.has_error, 
-                parse_mode="HTML"
+                parse_mode=None 
             )
+            
+            # Se devolveu False, o envio falhou
+            if not sucesso_telegram:
+                aviso = f"[{datetime.datetime.now()}] AVISO: O envio para o Telegram falhou. Verifique as credenciais no .env ou a ligação à internet.\n"
+                print(aviso)
+                
+                # Grava a falha em um arquivo físico no servidor local
+                try:
+                    log_file = BACKUP_ROOT_LOCAL / "telegram_backup_errors.log"
+                    with open(log_file, "a", encoding="utf-8") as f:
+                        f.write(aviso)
+                    print(f"[SISTEMA] Log de erro guardado em: {log_file}")
+                except Exception as write_err:
+                    print(f"Falha extra ao tentar guardar o log de erro: {write_err}")
+                    
         except Exception as e:
-            print(f"[AVISO] Erro ao enviar notificação (Verifique seu provedor de email/telegram): {e}")
+            print(f"[ERRO CRÍTICO] O sistema de notificação falhou completamente: {e}")
             
         print("[SISTEMA] Processo finalizado.")
 

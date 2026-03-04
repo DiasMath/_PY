@@ -81,7 +81,8 @@ class TelegramAlert:
                 last_err = str(e)
             
             time.sleep(0.5 * (2 ** i)) # Backoff: 0.5s, 1s, 2s
-
+            
+        print(f"[DEBUG TELEGRAM] Erro ao comunicar com a API: {last_err}")
         log.error(f"Falha ao enviar chunk Telegram: {last_err}")
         return False
 
@@ -91,6 +92,7 @@ class TelegramAlert:
         Verifica tamanho, fatia se necessário e envia os pedaços em ordem.
         """
         if not self.token or not self.chat_id:
+            print(f"[DEBUG TELEGRAM] Faltam credenciais! Token: '{self.token}' | ChatID: '{self.chat_id}'")
             log.warning("Telegram ignorado: Variáveis de ambiente não configuradas.")
             return False
 
