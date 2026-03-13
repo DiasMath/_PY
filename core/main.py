@@ -23,7 +23,8 @@ from core.errors.exceptions import DataMatError, AuthenticationError, Configurat
 from core.adapters.api_adapter import APISourceAdapter
 from core.adapters.db_adapter import DatabaseSourceAdapter
 from core.adapters.file_adapter import FileSourceAdapter
-
+from core.adapters.google_sheets_adapter import GoogleSheetsAdapter
+from core.adapters.google_drive_adapter import GoogleDriveAdapter
 
 # --- CONFIGURAÇÃO DE LOGGING ---
 LOGGING_CONFIG = {
@@ -121,6 +122,22 @@ def get_job_adapter(job_spec: Any, limit: int = 0) -> Any:
             params=getattr(job_spec, 'params', None)
         )
     
+    elif job_spec.type == "google_sheets":
+        return GoogleSheetsAdapter(
+            credentials_path=getattr(job_spec, 'auth', {}).get('credentials_path'),
+            spreadsheet_id=getattr(job_spec, 'spreadsheet_id', None),
+            sheet_range=getattr(job_spec, 'sheet_range', None)
+        )
+        
+    elif job_spec.type == "google_drive":
+        return GoogleDriveAdapter(
+            credentials_path=getattr(job_spec, 'auth', {}).get('credentials_path'),
+            file_id=getattr(job_spec, 'file_id', None),
+            destination_path=getattr(job_spec, 'file', None),
+            delimiter=getattr(job_spec, 'delimiter', ';'),
+            sheet=getattr(job_spec, 'sheet', None)
+        )
+    
     raise ConfigurationError(f"Tipo de job '{job_type}' não suportado ou não definido para o job '{job_spec.name}'.")
 
 
@@ -156,12 +173,27 @@ def run_tenant_pipeline(
         except ModuleNotFoundError as e:
             raise ConfigurationError(f"Pipeline não encontrado para {tenant_id}. Verifique a pasta tenants/.") from e
 
-        ALL_JOBS = getattr(jobs_module, "JOBS", [])
+        ALL_JOBS = getattr(jobs_module, "JOBS")
         PROCS = getattr(jobs_module, "PROCS", [])
-        MAPPINGS = getattr(mappings_module, "MAPPINGS", {})
+        MAPPINGS = getattr(mappings_module, "MAPPINGS")
 
         jobs_to_run = ALL_JOBS
         if job_names:
+            # 1. Mapeia todos os nomes de jobs válidos no tenant
+            valid_job_names = {j.name for j in ALL_JOBS}
+            
+            # 2. Verifica se algum job solicitado pelo usuário não existe
+            missing_jobs = [name for name in job_names if name not in valid_job_names]
+            
+            if missing_jobs:
+                error_msg = f"Os seguintes jobs solicitados não existem no arquivo jobs.py: {missing_jobs}"
+                log.error(f"❌ {error_msg}")
+                
+                # Se NENHUM dos jobs solicitados for válido, abortamos a execução imediatamente (Fail-Fast)
+                if len(missing_jobs) == len(job_names):
+                    raise ValueError(f"Abordando o pipeline. {error_msg}")
+
+            # 3. Filtra apenas os jobs que realmente existem
             jobs_to_run = [j for j in ALL_JOBS if j.name in job_names]
             log.info(f"Executando jobs específicos: {[j.name for j in jobs_to_run]}")
 
