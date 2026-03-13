@@ -104,7 +104,7 @@ JOBS: List[Job] = [
         param_matrix={ "situacoes[]": [1, 2, 3, 4, 5] },
         full_load_config={
             "weekday": 6, # Domingo
-            "truncate": False,
+            "truncate": True,
             "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataInicial",
             "date_param_end": "dataFinal",
@@ -178,7 +178,6 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
         truncate=False,
         # merge_mode="iodku",
         params={
@@ -220,7 +219,6 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
         truncate=False,
         # merge_mode="iodku",
         params = {
@@ -293,7 +291,6 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
         truncate=False,
         # merge_mode="iodku",
         param_matrix={
@@ -334,7 +331,6 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        full_load_weekday=6,
         truncate=False,
         # merge_mode="iodku",
         param_matrix={
