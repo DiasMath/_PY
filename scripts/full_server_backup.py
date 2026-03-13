@@ -121,7 +121,7 @@ class BackupManager:
                 "--default-character-set=utf8mb4", 
                 "--force", "--opt", "--routines", "--triggers", 
                 "--events", "--hex-blob", "--single-transaction", "--set-gtid-purged=OFF",    
-                f"--result-file={arquivo_sql}", db
+                f"--result-file={arquivo_sql}", "--add-drop-database", "--databases", db
             ]
             
             try:
