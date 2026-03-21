@@ -79,7 +79,7 @@ def get_db_engine() -> Engine:
         log.critical(f"Falha fatal ao criar a engine do banco de dados: {e}")
         raise
 
-def get_job_adapter(job_spec: Any, limit: int = 0) -> Any:
+def get_job_adapter(job_spec: Any, limit: int = 0, mapping_spec: Any = None) -> Any:
     """
     Fábrica que cria a instância do adapter correto baseado no tipo do job.
     """
@@ -102,7 +102,9 @@ def get_job_adapter(job_spec: Any, limit: int = 0) -> Any:
             delay_between_pages_ms=getattr(job_spec, 'delay_between_pages_ms', None),
             max_passes=getattr(job_spec, 'max_passes', 1),
             row_limit=limit if limit > 0 else getattr(job_spec, 'row_limit', None),
-            id_key=getattr(job_spec, 'id_key', 'id')
+            id_key=getattr(job_spec, 'id_key', 'id'),
+            parent_sync=getattr(job_spec, 'parent_sync', None),
+            inherit_from_parent=getattr(mapping_spec, 'inherit_from_parent', {}) if mapping_spec else {}
         )
     elif job_type == 'file':
         file_path = getattr(job_spec, 'file', None)
@@ -306,10 +308,15 @@ def run_tenant_pipeline(
                         log.info(f"[{job_spec.name}] Configurações de tempo gerenciadas pelo Full Load.")
 
                     # --- C. EXECUÇÃO ---
-                    effective_limit = limit if (preview or export) else 0
-                    adapter = get_job_adapter(job_spec, limit=effective_limit)
+                    effective_limit = limit if preview or export else 0
+                    
+                    # 1º PASSO: Lemos o contrato de dados PRIMEIRO
                     mapping_spec = MAPPINGS.get(job_spec.map_id)
                     
+                    # 2º PASSO: Instanciamos o Adapter já a passar o contrato
+                    adapter = get_job_adapter(job_spec, limit=effective_limit, mapping_spec=mapping_spec)
+                    
+                    # 3º PASSO: Seguem as validações normais de export e preview
                     if export:
                         datamat.export_job_to_excel(adapter, job_spec, mapping_spec, tenant_id, ROOT_DIR, limit)
                         continue

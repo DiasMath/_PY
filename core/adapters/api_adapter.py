@@ -62,7 +62,9 @@ class APISourceAdapter:
         enrichment_requests_per_minute: Optional[int] = None,
         delay_between_pages_ms: Optional[int] = None,
         max_passes: int = 1,
-        id_key: str = "id" 
+        id_key: str = "id",
+        parent_sync: Optional[Dict] = None,
+        inherit_from_parent: Optional[Dict] = None
     ):
         self.paging = paging or {}
         self.base_params = params or {}
@@ -76,6 +78,8 @@ class APISourceAdapter:
         self.delay_between_pages_ms = delay_between_pages_ms
         self.max_passes = max_passes
         self.id_key = id_key
+        self.parent_sync = parent_sync
+        self.inherit_from_parent = inherit_from_parent or {}
 
         self._session = requests.Session()
         self._max_retries = int(os.getenv("API_MAX_RETRIES", "3"))
@@ -86,7 +90,8 @@ class APISourceAdapter:
         base_url = os.getenv(base_url_env_var)
         if not base_url:
             raise ValueError(f"A variável de ambiente '{base_url_env_var}' não está definida.")
-        self.full_endpoint_url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
+        self._base_url = base_url.rstrip('/')
+        self.full_endpoint_url = f"{self._base_url}/{endpoint.lstrip('/')}"
 
         self._auth_config = auth or {}
         self._oauth_client: OAuth2Client | None = None
@@ -183,8 +188,14 @@ class APISourceAdapter:
             if len(final_combinations) > 1:
                 log.info(f"--- Conjunto {i+1}/{len(final_combinations)}: {combo} ---")
             
-            # Pagina até esgotar os dados dessa combinação exata
-            pass_rows = self._fetch_all_pages(params_override=current_params)
+            # Pagina até esgotar os dados dessa combinação exata mas antes verifica se tem Pai-Filho na requisição
+            if self.parent_sync:
+                # Se tiver regra de Pai e Filho, desvia para o motor hierárquico
+                pass_rows = self._fetch_parent_child_pages(params_override=current_params)
+            else:
+                # Extração normal linear
+                pass_rows = self._fetch_all_pages(params_override=current_params)
+            
             all_rows_for_pass.extend(pass_rows)
         
         return all_rows_for_pass
@@ -261,13 +272,15 @@ class APISourceAdapter:
             
         return final_list
 
-    def _fetch_all_pages(self, params_override: Optional[Dict] = None) -> List[Dict]:
+    def _fetch_all_pages(self, params_override: Optional[Dict] = None, custom_url: Optional[str] = None, custom_data_path: Optional[str] = None) -> List[Dict]:
         """
         Executa a paginação para um único conjunto de parâmetros.
         """
         all_rows: List[Dict] = []
         effective_params = params_override if params_override is not None else self.base_params.copy()
         
+        target_url = custom_url if custom_url else self.full_endpoint_url
+        target_data_path = custom_data_path if custom_data_path is not None else self.data_path
         params = self._get_first_page_params(base_params=effective_params)
         page_size = params.get(self.paging.get("size_param", "limite"), 100)
         
@@ -279,17 +292,17 @@ class APISourceAdapter:
                 log.info(f"Limite de {self.row_limit} linhas atingido. Encerrando.")
                 break
             
-            log.info(f"📄 Página {page_num}: GET {self.full_endpoint_url} | params={params}")
+            log.info(f"📄 Página {page_num}: GET {target_url} | params={params}")
 
             try:
-                response = self._make_request(self.full_endpoint_url, params, self._main_rate_limiter)
+                response = self._make_request(target_url, params, self._main_rate_limiter)
                 payload = response.json()
             except Exception as e:
                 error_payload = getattr(getattr(e, 'response', None), 'text', '{}')
                 log.error(f"Falha crítica ao buscar a página {page_num}: {e}. Corpo: {error_payload}", exc_info=False)
                 raise DataExtractionError(f"Falha na requisição da página {page_num}") from e
             
-            page_data = self._get_data_from_payload(payload, self.data_path)
+            page_data = self._get_data_from_payload(payload, target_data_path)
             
             if not isinstance(page_data, list):
                 log.error(f"⛔ Formato de dados inesperado (não é uma lista). Encerrando. Payload: {payload}")
@@ -320,6 +333,93 @@ class APISourceAdapter:
                 time.sleep(delay_seconds)
                 
         return all_rows
+
+    def _fetch_parent_child_pages(self, params_override: Dict) -> List[Dict]:
+        """
+        Executa a busca dos Pais, faz o Chunking (Lotes) se necessário, 
+        e busca os Filhos injetando os parâmetros na URL ou no Payload.
+        """
+        all_children: List[Dict] = []
+        
+        # 1. Recupera as regras do Job
+        parent_endpoint = self.parent_sync.get("endpoint")
+        url_param_field = self.parent_sync.get("url_param_field", "id")
+        parent_data_path = self.parent_sync.get("data_path", self.data_path)
+        
+        # NOVOS PARÂMETROS PARA BATCHING
+        chunk_size = self.parent_sync.get("chunk_size", 1)
+        inject_as = self.parent_sync.get("inject_as", "url") # Pode ser "url" ou "param"
+        param_name = self.parent_sync.get("param_name", url_param_field)
+        
+        parent_full_url = f"{self._base_url}/{parent_endpoint.lstrip('/')}"
+        
+        log.info(f"👨‍👦 [Parent-Child] Buscando entidades Pai em: {parent_full_url}")
+        
+        parents = self._fetch_all_pages(
+            params_override=params_override, 
+            custom_url=parent_full_url, 
+            custom_data_path=parent_data_path
+        )
+        
+        if not parents:
+            log.warning("Nenhum registro Pai encontrado. Extração hierárquica vazia.")
+            return []
+            
+        child_base_url = self.full_endpoint_url 
+        
+        # 2. Coletar todos os IDs válidos dos pais
+        valid_parents = [p for p in parents if p.get(url_param_field) not in (None, "None", "")]
+        log.info(f"📦 Total de Pais válidos encontrados: {len(valid_parents)}")
+
+        # 3. Lógica de CHUNKING (Dividir a lista grande em lotes menores)
+        for i in range(0, len(valid_parents), chunk_size):
+            # Pega uma "fatia" da lista (ex: do 0 ao 50)
+            chunk = valid_parents[i : i + chunk_size]
+            chunk_ids = [str(p.get(url_param_field)) for p in chunk]
+            
+            # Prepara variáveis para a requisição do Filho
+            child_url = child_base_url
+            child_params = params_override.copy() if params_override else {}
+
+            # 4. Injeção dos Dados (Roteamento)
+            if inject_as == "param":
+                # O requests aceita listas e formata como ?param=1&param=2 automaticamente
+                child_params[param_name] = chunk_ids
+                log.info(f"   -> Lote [{i+1} a {i+len(chunk)}/{len(valid_parents)}] - Buscando {len(chunk_ids)} filhos por Params.")
+            else:
+                # Fallback antigo: String Formatter na URL (para chunk_size=1, como as Situações)
+                child_url = child_base_url.format(**{url_param_field: chunk_ids[0]})
+                log.info(f"   -> Lote [{i+1}/{len(valid_parents)}] - Buscando filho por URL: {child_url}")
+            
+            # 5. Busca os filhos
+            children = self._fetch_all_pages(
+                params_override=child_params,
+                custom_url=child_url,
+                custom_data_path=self.data_path
+            )
+            
+            # 6. ENRIQUECIMENTO DE DADOS DO PAI NO FILHO
+            # (Injeta os metadados do pai em CADA filho retornado daquele lote)
+            for child in children:
+                if isinstance(child, dict):
+                    # Como no lote os filhos vêm misturados, precisamos descobrir de qual pai ele é.
+                    # Assume-se que o filho retornado tem alguma chave que o ligue ao pai (geralmente o próprio id)
+                    # Isso é configurado no mappings.py via inherit_from_parent
+                    for parent_key, child_key in self.inherit_from_parent.items():
+                        # Procura na lista de "chunk" qual pai gerou este filho
+                        # Obs: Se a API não devolver o ID do pai no json do filho de estoques,
+                        # avise-me, pois precisaremos de uma lógica de de-para local.
+                        
+                        # Injeção simples baseada no primeiro pai (perfeito para chunk_size=1)
+                        # Para chunk_size > 1, injeta se o filho tiver o ID do pai nele.
+                        child_parent_id = str(child.get(param_name, child.get('produto', {}).get('id', '')))
+                        matching_parent = next((p for p in chunk if str(p.get(url_param_field)) == child_parent_id), chunk[0])
+                        
+                        child[child_key] = matching_parent.get(parent_key)
+                        
+                all_children.append(child)
+                
+        return all_children
 
     def _enrich_one_detail(self, item_id: Any) -> Optional[Dict]:
         with self._enrich_semaphore:

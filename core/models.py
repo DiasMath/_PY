@@ -33,7 +33,20 @@ class Job:
     
     param_sequence: Optional[List[Dict[str, Any]]] = None
         # Usado para encadear requisições complexas que dependem de passos ordenados.
-    
+
+    parent_sync: Optional[Dict[str, Any]] = None
+        # Define as regras para rotas de API que exigem uma requisição prévia (Pai) 
+        # para descobrir os IDs necessários para montar a URL da requisição final (Filho).
+        #
+        # Estrutura esperada do Dicionário:
+        # {
+            #     "endpoint": str,        -> (Obrigatório) Rota para buscar a lista de pais (Ex: 'produtos')
+            #     "url_param_field": str, -> (Obrigatório) Campo do JSON Pai que contém o ID (Ex: 'id')
+            #     "data_path": str,       -> (Opcional) Caminho do array no JSON do Pai. Se omitido, herda o do Job.
+            #     "chunk_size": int,      -> (Opcional) Agrupa N IDs por requisição ao Filho (Padrão: 1).
+            #     "inject_as": str,       -> (Opcional) 'url' (substitui na string) ou 'param' (envia na query string). Padrão: 'url'
+            #     "param_name": str       -> (Opcional) Nome da variável se inject_as='param' (Ex: 'idsProdutos[]'). Padrão: valor do url_param_field.
+        # }
     incremental_config: Optional[Dict[str, Any]] = None  
         # Configuração para buscar apenas os "últimos X dias". Sobrepõe se colocar data no param_matrix.
         # Ex: {

@@ -178,12 +178,10 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=False,
-        # merge_mode="iodku",
-        params={
-            "dataEmissaoInicial": "2025-01-01",
-            # "dataEmissaoFinal": "2025-12-31",
-        },
+        # params={
+        #     "dataEmissaoInicial": "2025-01-01",
+        #     # "dataEmissaoFinal": "2025-12-31",
+        # },
         param_matrix={
             "situacao": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
             "tipo": [0, 1]
@@ -192,12 +190,11 @@ JOBS: List[Job] = [
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            # "date_filter_value": "V",
-            "days_to_load": 30
+            "days_to_load": 90
         },
         full_load_config={
             "weekday": 6,
-            "truncate": False,
+            "truncate": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -219,12 +216,10 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=False,
-        # merge_mode="iodku",
-        params = {
-            "dataEmissaoInicial" : "2025-01-01",
-            # "dataEmissaoFinal" : "2020-12-31"
-        },
+        # params = {
+        #     "dataEmissaoInicial" : "2025-01-01",
+        #     "dataEmissaoFinal" : "2020-12-31"
+        # },
         param_matrix={
             "situacao": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
             "tipo": [0, 1]
@@ -233,11 +228,11 @@ JOBS: List[Job] = [
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 30
+            "days_to_load": 90
         },
         full_load_config={
             "weekday": 6,
-            "truncate": False,
+            "truncate": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -291,25 +286,23 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=False,
-        # merge_mode="iodku",
         param_matrix={
             "situacao": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
             "tipo": [0, 1]
         },
-        params = {
-        "dataEmissaoInicial" : "2025-01-01",
+        # params = {
+        # "dataEmissaoInicial" : "2025-01-01",
         # "dataEmissaoFinal" : "2026-12-31"
-        },
+        # },
         incremental_config={
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 30
+            "days_to_load": 90
         },
         full_load_config={
             "weekday": 6,
-            "truncate": False,
+            "truncate": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -331,25 +324,23 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=False,
-        # merge_mode="iodku",
         param_matrix={
             "situacao": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,12],
             "tipo": [0, 1]
         },
-        params = {
-        "dataEmissaoInicial" : "2025-01-01",
+        # params = {
+        # "dataEmissaoInicial" : "2025-01-01",
         # "dataEmissaoFinal" : "2025-12-31"
-        },
+        # },
         incremental_config={
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 30
+            "days_to_load": 90
         },
         full_load_config={
             "weekday": 6,
-            "truncate": False,
+            "truncate": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -399,13 +390,16 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True,
         params = { 
             "criterio" : 5, 
             # "tipo" : "T" , 
             # "dataInclusaoInicial" : "2025-01-01", 
             # "dataInclusaoFinal" : "2025-12-31"
-            }
+            },
+        full_load_config={
+            "weekday"           : 6,
+            "truncate"          : True
+        },
     ),
 
     Job(
@@ -546,113 +540,125 @@ JOBS: List[Job] = [
     ),
 
    # ========= PEDIDOS ========= #
-    # Job(
-    #     name="Carga STG Bling Pedido Compra",
-    #     map_id="map_bling_pedido_compra",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_PedidoCompra",
-    #     endpoint="pedidos/compras",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    #     # params = {
-    #     #     "dataInicial" : "2025-01-01",
-    #     #     "dataFinal" : "2025-12-31"
-    #     # },
-    #     incremental_config={
-    #         "enabled": True,
-    #         "date_param_start": "dataInicial",
-    #         "date_param_end": "dataFinal",
-    #         "days_to_load": 30
-    #     }
-    # ),
+    Job(
+        name="Carga STG Bling Pedido Compra",
+        map_id="map_bling_pedido_compra",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_PedidoCompra",
+        endpoint="pedidos/compras",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path= "data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        incremental_config={
+            "enabled": True,
+            "date_param_start": "dataInicial",
+            "date_param_end": "dataFinal",
+            "days_to_load": 90
+        },
+        full_load_config={
+            "weekday"           : 6,
+            "truncate"          : True,
+            "years"             : [2025, 2026],
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+        },
+    ),
 
-    # Job(
-    #     name="Carga STG Bling Pedido Compra Item",
-    #     map_id="map_bling_pedido_compra_item",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_PedidoCompraItem",
-    #     endpoint="pedidos/compras",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    #     # params = {
-    #     # "dataInicial" : "2025-01-01",
-    #     # "dataFinal" : "2025-12-31"
-    #     # },
-    #     incremental_config={
-    #         "enabled": True,
-    #         "date_param_start": "dataInicial",
-    #         "date_param_end": "dataFinal",
-    #         "days_to_load": 30
-    #     }
-    # ),
+    Job(
+        name="Carga STG Bling Pedido Compra Item",
+        map_id="map_bling_pedido_compra_item",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_PedidoCompraItem",
+        endpoint="pedidos/compras",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path= "data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        incremental_config={
+            "enabled": True,
+            "date_param_start": "dataInicial",
+            "date_param_end": "dataFinal",
+            "days_to_load": 90
+        },
+        full_load_config={
+            "weekday"           : 6,
+            "truncate"          : True,
+            "years"             : [2025, 2026],
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+        },
+    ),
 
-    # Job(
-    #     name="Carga STG Bling Pedido Venda",
-    #     map_id="map_bling_pedido_venda",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_PedidoVenda",
-    #     endpoint="pedidos/vendas",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    #     # params = {
-    #     # "dataInicial" : "2025-01-01",
-    #     # "dataFinal" : "2025-12-31"
-    #     # },
-    #     incremental_config={
-    #         "enabled": True,
-    #         "date_param_start": "dataInicial",
-    #         "date_param_end": "dataFinal",
-    #         "days_to_load": 30
-    #     }
-    # ),
+    Job(
+        name="Carga STG Bling Pedido Venda",
+        map_id="map_bling_pedido_venda",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_PedidoVenda",
+        endpoint="pedidos/vendas",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path= "data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        incremental_config={
+            "enabled"           : True,
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+            "days_to_load"      : 90
+        },
+        full_load_config={
+            "weekday"           : 6,
+            "truncate"          : True,
+            "years"             : [2025, 2026],
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+        },
+    ),
 
-    # Job(
-    #     name="Carga STG Bling Pedido Venda Item",
-    #     map_id="map_bling_pedido_venda_item",
-    #     type="api",
-    #     db_name="DB_STG_NAME",
-    #     table="tbSTG_BLING_PedidoVendaItem",
-    #     endpoint="pedidos/vendas",
-    #     auth=BLING_OAUTH_CONFIG,
-    #     paging=PAGING,
-    #     enrich_by_id=True,
-    #     enrichment_strategy='sequential',
-    #     data_path= "data",
-    #     detail_data_path="data",
-    #     requests_per_minute=180,
-    #     enrichment_requests_per_minute=150,
-    #     # params={
-    #     #     "dataInicial": "2025-01-01",
-    #     #     "dataFinal": "2025-12-31",
-    #     # },
-    #     incremental_config={
-    #         "enabled": True,
-    #         "date_param_start": "dataInicial",
-    #         "date_param_end": "dataFinal",
-    #         "days_to_load": 30
-    #     }
-    # ),
+    Job(
+        name="Carga STG Bling Pedido Venda Item",
+        map_id="map_bling_pedido_venda_item",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_PedidoVendaItem",
+        endpoint="pedidos/vendas",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path= "data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        incremental_config={
+            "enabled"           : True,
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+            "days_to_load"      : 90
+        },
+        full_load_config={
+            "weekday"           : 6,
+            "truncate"          : True,
+            "years"             : [2025, 2026],
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+        },
+    ),
 
     # Job(
     #     name="Carga STG Bling Pedido Venda Parcela",
@@ -680,6 +686,70 @@ JOBS: List[Job] = [
     #         "days_to_load": 30
     #     }
     # ),
+
+    # ========= MÓDULOS SITUAÇÕES ========= #
+    Job(
+        name="Carga STG Bling Módulos Situações",
+        map_id="map_bling_modulos_situacoes",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_Situações",
+        endpoint="situacoes/modulos/{id}",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=False,
+        data_path= "data",
+        requests_per_minute=180,
+        truncate=True,
+        parent_sync={
+            "endpoint": "situacoes/modulos",
+            "data_path": "data",
+            "url_param_field": "id",
+        },
+    ),
+    
+    # ========= DEPÓSITOS ========= #
+    Job(
+        name="Carga STG Bling Depósitos",
+        map_id="map_bling_depositos",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_Depositos",
+        endpoint="depositos",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path= "data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        truncate=True
+    ),
+
+    # ========= SALDO PRODUTOS ========= #
+    Job(
+        name="Carga STG Bling Saldo Produtos",
+        map_id="map_bling_saldo_produtos",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_EstoqueSaldos",
+        endpoint="estoques/saldos",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=False,
+        data_path= "data",
+        requests_per_minute=180,
+        parent_sync={
+            "endpoint": "produtos",
+            "data_path": "data",
+            "url_param_field": "id",
+            "chunk_size": 50,
+            "inject_as": "param",
+            "param_name": "idsProdutos[]"
+        },
+    ),
+
 ]
 
 # ===================================================================

@@ -15,7 +15,7 @@ O arquivo `mappings.py` é a camada de **Governança e Ingestão** do pipeline d
 Cada entidade mapeada é uma instância da *Dataclass* `MappingSpec`. Abaixo está o detalhamento técnico para cada propriedade exigida.
 
 ### `src_to_tgt` (Dict[str, str]) - *Obrigatório*
-Dicionário responsável por mapear e traduzir os campos do JSON de origem para as colunas do banco de dados relacional.
+Dicionário responsável por mapear e traduzir os campos do JSON de origem para as colunas do banco de dados relacional. Não precisa estar na ordem da tabela, apenas os nomes serem iguais.
 * **Como funciona:** A chave é o caminho na origem (suporta *dot notation* para navegar em nós JSON, ex: `contato.endereco.cep`). O valor é o nome da coluna de destino.
 * **Padrão de Qualidade:** Nomes de destino **devem** seguir a convenção PascalCase (ex: `DataEmissao`). É expressamente proibido o uso de espaços ou caracteres especiais.
 * **Foco LGPD/Segurança:** Campos que representam PII (ex: `Email`, `CPF`) devem ser claramente identificados no dicionário de dados downstream para aplicação de hash na camada analítica.

@@ -34,6 +34,9 @@ class MappingSpec:
     # Prefixo para colunas de metadados para evitar conflitos de nome.
     meta_prefix: Optional[str] = None
 
+    # Dicionário informando quais campos do PAI injetar no JSON do FILHO antes de processar.
+    # Ex: {"id": "idModuloSistema", "descricao": "nomeModuloSistema"}
+    inherit_from_parent: Dict[str, str] = field(default_factory=dict)
 
 # ===================================================================
 # MAPPINGS DEFINITIONS
@@ -116,16 +119,6 @@ MAPPINGS = {
             "CodigoLancamento"          : {"nullable": False, "unique": True},
         }               
     ),
-
-    # "map_bling_contas_receber_boleto": MappingSpec(
-    #     src_to_tgt={
-    #         "id"                    : "CodigoLancamento",
-    #     },
-    #     key_cols=["CodigoLancamento"],   
-    #     validation_rules={
-    #         "CodigoLancamento"          : {"nullable": False, "unique": True},
-    #     }               
-    # ),
 
     "map_bling_contas_contabeis": MappingSpec(
         src_to_tgt={
@@ -251,23 +244,6 @@ MAPPINGS = {
         }               
     ),
 
-    # "map_bling_nota_fiscal_parcela": MappingSpec(
-    #     src_to_tgt={
-    #         "id"                   : "CodNotaFiscal",
-    #         "dataEmissao"          : "DataEmissao",
-    #         "data"                 : "DataParcela",
-    #         "valor"                : "ValorParcela",
-    #         "observacoes"          : "Observacoes",
-    #         "formaPagamento.id"    : "CodFormaPagamento",
-    #     },
-    #     key_cols=["CodNotaFiscal", "DataEmissao", "DataParcela", "ValorParcela", "Observacoes", "CodFormaPagamento"],   
-    #     record_path="parcelas",
-    #     meta_cols=["id", "dataEmissao"],
-    #     validation_rules={
-    #         "CodNotaFiscal"          : {"nullable": False},
-    #     }               
-    # ),
-
     # =========== NOTA FISCAL CONSUMIDOR =========== #
     "map_bling_nota_fiscal_consumidor": MappingSpec(
         src_to_tgt={
@@ -336,24 +312,6 @@ MAPPINGS = {
             "CodigoNotaFiscalConsumidor"          : {"nullable": False},
         }               
     ),
-
-    # "map_bling_nota_fiscal_consumidor_parcela": MappingSpec(
-    #     src_to_tgt={
-    #         "id"                   : "CodigoNotaFiscalConsumidor",
-    #         "dataEmissao"          : "DataEmissao",
-    #         "data"                 : "DataParcela",
-    #         "valor"                : "ValorParcela",
-    #         "observacoes"          : "Observacoes",
-    #         "formaPagamento.id"    : "CodFormaPagamento",
-    #     },
-    #     key_cols=["CodigoNotaFiscalConsumidor", "DataEmissao", "DataParcela", 
-    #               "ValorParcela", "Observacoes", "CodFormaPagamento"],   
-    #     record_path="parcelas",
-    #     meta_cols=["id", "dataEmissao"],
-    #     validation_rules={
-    #         "CodigoNotaFiscalConsumidor"          : {"nullable": False},
-    #     }               
-    # ),
 
     # =========== PRODUTOS =========== #
     "map_bling_produtos": MappingSpec(
@@ -741,4 +699,51 @@ MAPPINGS = {
     #         "CodigoPedidoVenda"          : {"nullable": False},
     #     }               
     # ),
+
+    # =========== Módulo Situações =========== #
+    "map_bling_modulos_situacoes": MappingSpec(
+        src_to_tgt={
+            "CodModuloSituacao" : "CodModuloSituacao",
+            "NomeModulo"        : "NomeModulo",
+            "DescricaoModulo"   : "DescricaoModulo",
+            "id"                : "CodSituacao",
+            "nome"              : "NomeSituacao",
+            "idHerdado"         : "CodSituacaoHerdada",
+        },
+        key_cols=["CodSituacao"], 
+        inherit_from_parent={
+            "id": "CodModuloSituacao",
+            "nome": "NomeModulo",
+            "descricao": "DescricaoModulo"
+        },  
+        validation_rules={
+            "CodModuloSituacao" : {"nullable": False},
+            "CodSituacao"       : {"nullable": False, "unique": True},
+        }               
+    ),
+
+    # =========== Depósitos =========== #
+    "map_bling_depositos": MappingSpec(
+        src_to_tgt={
+            "id"                    : "CodDeposito",
+            "descricao"             : "Descricao",
+            "situacao"              : "CodSituacao",
+            "padrao"                : "FlagPadrao",
+            "desconsiderarSaldo"    : "FlagDesconsiderarSaldo",
+        },
+        key_cols=["CodDeposito"], 
+        validation_rules={ "CodDeposito" : {"nullable": False, "unique": True} }               
+    ),
+
+    # =========== Saldo Produtos =========== #
+    "map_bling_saldo_produtos": MappingSpec(
+        src_to_tgt={
+            "produto.id"            : "CodProduto",
+            "saldoFisicoTotal"      : "SaldoFisicoTotal",
+            "saldoVirtualTotal"     : "SaldoVirtualTotal",
+            #"depositos.id"          : "CodDeposito",
+        },
+        key_cols=["CodProduto"], #, "CodDeposito"], 
+        validation_rules={ "CodProduto" : {"nullable": False} }               
+    ),
 }
