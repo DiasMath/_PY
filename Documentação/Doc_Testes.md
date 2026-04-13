@@ -51,7 +51,9 @@ Modo (--test)   Script Responsável              O que é testado?
 
 `simulate`        `simulate_daily_execution.py`     Validação de Integração:• Carrega dinamicamente os Jobs do cliente `(tenants.<ID>.pipelines.jobs)`.• Seleciona o primeiro Job do tipo 'api'.• Instancia o APISourceAdapter com a configuração real.• Executa `extract_raw()` com limite de 5 linhas.• Valida se o parâmetro id_key e a conexão com a API estão funcionais.
 
-`alerts`	        `test_alerts.py`	                🔔 Validação de Notificações: Envia mensagens reais de teste (Sucesso e Falha Simulada) para o Telegram/Email configurados no .env, validando credenciais e formatação.
+`alerts`	        `test_alerts.py`	                Validação de Notificações: Envia mensagens reais de teste (Sucesso e Falha Simulada) para o Telegram/Email configurados no .env, validando credenciais e formatação.
+
+`atomic_rollback`  `test_atomic_rollback.py`       Teste de Rollback Atômico: Valida comportamento transacional (rollback automatico, truncate+rollback, continuidade e interrupção do pipeline).
 
 
 ### ⚙️ Pré-requisitos e Configuração
@@ -104,3 +106,112 @@ API_BASE_URL=[https://www.bling.com.br/Api/v3](https://www.bling.com.br/Api/v3)
 - Causa: Durante a simulação (`simulate`), o APISourceAdapter pode trazer dados que não batem 100% com o esperado pelo banco, mas isso geralmente é tratado pelo `datamat.py` na etapa de carga.Solução: Se o teste terminar com "✅ Simulação de extração concluída", ignore os warnings. O teste foca na extração, não na carga.
 
 Nota do Desenvolvedor: Esta suíte de testes deve ser executada sempre que houver alteração nas credenciais de um cliente ou atualização no código core.
+
+
+---
+
+## Teste de Rollback Atômico
+
+### O que é testado?
+
+Este teste valida o comportamento transacional do DataMat:
+
+1. **Rollback atômico**: Quando um job falha na fase de carga (insert/update), todos os dados dessa transação são revertidos automaticamente
+2. **Truncate + Rollback**: O comando DELETE (truncate) é executado dentro da transação e revertido junto com o erro
+3. **Continuidade (CONTINUE_ON_ATOMIC_FAILURE=true)**: Jobs após o erro continuam executando normalmente
+4. **Interrupção (CONTINUE_ON_ATOMIC_FAILURE=false)**: Pipeline para imediatamente após o erro
+
+### Como executar
+
+```bash
+python -m core.tests.test_atomic_rollback
+```
+
+O teste executa **DOIS cenários automaticamente** em sequência:
+1. Cenário 1: CONTINUE_ON_ATOMIC_FAILURE = true
+2. Cenário 2: CONTINUE_ON_ATOMIC_FAILURE = false
+
+### Cenário dos Jobs (5 Jobs)
+
+O teste cria 5 jobs temporários no banco STG:
+
+| Job | Dados | merge_mode | Resultado Esperado |
+|-----|-------|-----------|-----------------|
+| Job1 | 10 linhas normais (valores únicos) | iodku | SUCCESS → 10 linhas |
+| Job2 | 10 linhas (valores duplicados) | iodku | FAILED → Rollback → 0 linhas |
+| Job3a | Preenche tabela com dados | iodku | SUCCESS → 10 linhas |
+| Job3b | truncate + dados duplicados | iodku | FAILED → **Rollback → 10 linhas** (dados restaurados!) |
+| Job4 | 10 linhas normais | iodku | SUCCESS (só se continue=true) |
+
+### Dados Mock
+
+O teste cria dados temporários em memória:
+
+- **Arquivo OK** (atomic_job1.csv, atomic_job4.csv): IDs 1-10, valores únicos (V1, V2, ..., V10)
+- **Arquivo com ERRO** (atomic_job2.csv, atomic_job3.csv): IDs 2 e 3 com o **mesmo valor** "Valor_DUPLICADO", violando a constraint UNIQUE do banco
+
+### Tabelas Temporárias
+
+O teste cria 4 tabelas temporárias no banco STG (definido pela variável DB_STG_NAME):
+
+```sql
+CREATE TABLE tbSTG_ATOMIC_Job1 (id INT PRIMARY KEY, valor VARCHAR(100) UNIQUE);
+CREATE TABLE tbSTG_ATOMIC_Job2 (id INT PRIMARY KEY, valor VARCHAR(100) UNIQUE);
+CREATE TABLE tbSTG_ATOMIC_Job3 (id INT PRIMARY KEY, valor VARCHAR(100) UNIQUE);
+CREATE TABLE tbSTG_ATOMIC_Job4 (id INT PRIMARY KEY, valor VARCHAR(100) UNIQUE);
+```
+
+**Importante**: Após a execução (sucesso ou erro), todas as tabelas são automaticamente excluídas (cleanup).
+
+### Interpretação dos Resultados
+
+#### Cenário TRUE (continue=true)
+
+```
+Job1                         → SUCCESS → 10 linhas
+Job2                         → FAILED  →  0 linhas (rollback funcionou!)
+Job3a_PREENCHE              → SUCCESS → 10 linhas
+Job3b_TRUNCATE_ERRO         → FAILED  → 10 linhas (ROLLBACK restaurou dados do Job3a!)
+Job4                         → SUCCESS → 10 linhas (executou porque continue=true)
+```
+
+**Análise**:
+- Job2: Erro caused → dados revertidos → tabela vazia (0 linhas)
+- Job3b: Truncate executed → erro occurred → rollback restaurou os 10 linhas do Job3a
+- Job4: Executado normalmente even após erro (comportamento esperado com continue=true)
+
+#### Cenário FALSE (continue=false)
+
+```
+Job1                         → SUCCESS → 10 linhas
+Job2                         → FAILED  →  0 linhas (rollback funcionou!)
+Job3a_PREENCHE              → SUCCESS → 10 linhas
+Job3b_TRUNCATE_ERRO         → FAILED  → 10 linhas (ROLLBACK restaurou!)
+Job4                         → NAO EXECUTOU (pipeline interrompido)
+```
+
+**Análise**:
+- Job2 e Job3b: Rollback funcionando corretamente
+- Job4: **Não foi executado** porque o pipeline parou após o erro (comportamento esperado com continue=false)
+
+### Variável de Ambiente
+
+O teste configura automaticamente dentro do seu escopo:
+
+```python
+os.environ["CONTINUE_ON_ATOMIC_FAILURE"] = "true"  # ou "false"
+```
+
+Essa variável pode ser definida também no arquivo `.env` do tenant para controlar o comportamento em produção:
+
+```
+CONTINUE_ON_ATOMIC_FAILURE=true   #Continua executando jobs após erro
+CONTINUE_ON_ATOMIC_FAILURE=false #Para o pipeline após o primeiro erro
+```
+
+### Quando Usar Este Teste
+
+- Após alterações no código de transação (datamat.py, db_strategies.py)
+- Para validar que o rollback está funcionando corretamente
+- Para verificar o comportamento de continuidade/interrupção do pipeline
+- Em ambiente de desenvolvimento antes de executar em produção

@@ -50,3 +50,12 @@ class DataLoadError(DataMatError):
     Ex: Violação de Unique Key, erro de conexão SQL, falha no IODKU.
     """
     pass
+
+class JobAtomicError(DataMatError):
+    """
+    Levantado quando um job falha e o sistema faz rollback automático.
+    Indica que a operação foi revertida atomicamente.
+    """
+    def __init__(self, message: str, original_error: Exception = None, job_name: str = None):
+        super().__init__(message, original_error)
+        self.job_name = job_name

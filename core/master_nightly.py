@@ -102,7 +102,8 @@ def run_nightly_batch():
             # rows = total de linhas (int)
             # details = lista de tuplas [(job_name, inserted, updated), ...]
             # proc_names = lista de strings com os nomes das procedures executadas
-            rows, details, proc_names = run_tenant_pipeline(tenant_id)
+            # failed_jobs = lista de dicts [{"job": name, "error": msg}, ...]
+            rows, details, proc_names, failed_jobs = run_tenant_pipeline(tenant_id)
             duration = format_duration(time.time() - tenant_start)
             
             if rows == -1:
@@ -151,6 +152,14 @@ def run_nightly_batch():
                         procs_str += f"   ⚙️ `{proc}`\n"
                 else:
                     procs_str = "   ⚠️ _Nenhuma procedure executada_\n"
+                
+                # 3. TRATAMENTO DOS JOBS COM FALHA/ROLLBACK
+                failed_str = ""
+                if failed_jobs:
+                    for f in failed_jobs:
+                        failed_str += f"   ├─ `{f['job']}`: ❌ {f['error']}\n"
+                else:
+                    failed_str = "   (Nenhum)\n"
                     
                 # === MONTAGEM DO BLOCO ===
                 block = (
@@ -160,7 +169,9 @@ def run_nightly_batch():
                     f"{jobs_str}"
                     f"   ━━━━━━━━━━━━━━━━\n"
                     f"   ∑ *Total Staging*: 🟢+{total_ins} | 🔵~{total_upd}"
-                    f"\n\n🏗️ *Procedures (DW):*\n"
+                    f"\n\n🔄 *Jobs com Falha/Rollback:*\n"
+                    f"{failed_str}"
+                    f"\n🏗️ *Procedures (DW):*\n"
                     f"{procs_str}"
                 )
                 report_blocks.append(block)

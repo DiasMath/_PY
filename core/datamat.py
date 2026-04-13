@@ -22,7 +22,8 @@ from core.errors.exceptions import (
     AuthenticationError,
     DataExtractionError,
     DataValidationError,
-    DataLoadError
+    DataLoadError,
+    JobAtomicError
 )
 from core.db_strategies import DbStrategy, MySQLStrategy
 from core.models import Job
@@ -75,24 +76,28 @@ class DataMat:
         job_name = job_config.name
         self.log.info(f"▶️  [{job_name}] Iniciando job...")
         t_start = time.perf_counter()
-        try:
-            # Extração e Transformação
-            df = self._extract_and_transform(adapter, job_config, mapping_spec, job_name)
-            
-            # Carga (Load)
-            inserted, updated = self._load(df, job_config, mapping_spec, job_name)
-
-            self.log.info(f"🎉 [{job_name}] Carga concluída: {inserted} inseridos, {updated} atualizados.")
-            self.log.info(f"⏱️  [{job_name}] Tempo total do job: {time.perf_counter() - t_start:.2f}s")
-            return job_name, inserted, updated
         
-        except DataMatError:
-            # Erros conhecidos apenas sobem para serem tratados pelo master
-            raise
-        except Exception as e:
-            # Erros inesperados são logados e empacotados
-            self.log.error(f"❌ [{job_name}] Erro não esperado no job: {e}", exc_info=False)
-            raise DataMatError(f"Job '{job_name}' falhou devido a um erro inesperado.") from e
+        # Extração e Transformação (fora da transação - não envolve DB)
+        df = self._extract_and_transform(adapter, job_config, mapping_spec, job_name)
+        
+        # Carga (Load) dentro de transação atômica
+        with self.engine.begin() as conn:
+            try:
+                inserted, updated = self._load(df, job_config, mapping_spec, job_name, conn=conn)
+                
+                self.log.info(f"🎉 [{job_name}] Carga concluída: {inserted} inseridos, {updated} atualizados.")
+                self.log.info(f"⏱️  [{job_name}] Tempo total do job: {time.perf_counter() - t_start:.2f}s")
+                return job_name, inserted, updated
+            
+            except DataMatError as dme:
+                # Erros conhecidos sobem para tratamento superior
+                self.log.error(f"❌ [{job_name}] Erro controlado: {dme}")
+                self.log_etl_error(process_name=f"ROLLBACK: {job_name}", message=f"Job fez rollback (erro controlado). Erro: {str(dme)[:500]}")
+                raise JobAtomicError(f"Job '{job_name}' falhou: {dme}", dme, job_name)
+            except Exception as e:
+                self.log.error(f"❌ [{job_name}] Erro não esperado no job: {e}", exc_info=False)
+                self.log_etl_error(process_name=f"ROLLBACK: {job_name}", message=f"Job fez rollback (erro inesperado). Erro: {str(e)[:500]}")
+                raise JobAtomicError(f"Job '{job_name}' falhou e fez rollback.", e, job_name)
 
     def run_etl_job_extract_only(self, adapter: Any, job_config: Job, mapping_spec: Any) -> pd.DataFrame:
         """Executa apenas as fases de extração e transformação, para preview ou export."""
@@ -401,7 +406,7 @@ class DataMat:
             
             return f"temp_{job_hash}_{unique_suffix}"
 
-    def _load(self, df: pd.DataFrame, job_config: Job, mapping_spec: Any, job_name: str) -> Tuple[int, int]:
+    def _load(self, df: pd.DataFrame, job_config: Job, mapping_spec: Any, job_name: str, conn=None) -> Tuple[int, int]:
         if df.empty: 
             return 0, 0
         
@@ -412,61 +417,69 @@ class DataMat:
             
         self.log.info(f"🚚 [{job_name}] Carregando {len(df)} linhas para '{schema}.{table}'...")
         
-        # --- MODO TRUNCATE (FULL LOAD) ---
+        # Determina qual conexão usar
+        if conn is None:
+            with self.engine.begin() as db_conn:
+                return self._execute_load(df, job_config, mapping_spec, job_name, schema, db_conn)
+        else:
+            return self._execute_load(df, job_config, mapping_spec, job_name, schema, conn)
+
+    def _execute_load(self, df: pd.DataFrame, job_config: Job, mapping_spec: Any, job_name: str, schema: str, conn: Connection) -> Tuple[int, int]:
+        """Executa a carga real usando a conexão fornecida (já dentro de transação)."""
+        table = job_config.table
+        
+        # --- MODO TRUNCATE (FULL LOAD) - Usa DELETE que pode ser rollbackado ---
         if getattr(job_config, 'truncate', False):
-            self.log.info(f"   -> 🧨 Modo TRUNCATE ativado. Limpando tabela '{schema}.{table}' antes da carga...")
-            with self.engine.begin() as conn:
-                conn.execute(text(f"TRUNCATE TABLE `{schema}`.`{table}`"))
+            self.log.info(f"   -> 🧨 Modo TRUNCATE (DELETE) ativado. Limpando tabela '{schema}.{table}' antes da carga...")
+            conn.execute(text(f"DELETE FROM `{schema}`.`{table}`"))
             
-            rows_inserted, _ = self._append_to_db(df, table, schema)
+            rows_inserted, _ = self._append_to_db(df, table, schema, conn)
             return rows_inserted, 0
 
         keys = self._get_effective_keys(job_config, mapping_spec)
         
         try:
             if not keys:
-                return self._append_to_db(df, table, schema)
+                return self._append_to_db(df, table, schema, conn)
             
             compare_cols = getattr(mapping_spec, "compare_cols", None)
             temp_table_name_base = self._get_temp_table_name(job_name)
             temp_table_prefix = "##" if self.dialect == 'mssql' else ""
             temp_table_name = f"{temp_table_prefix}{temp_table_name_base}"
             
-            with self.engine.connect() as conn:
-                try:
-                    with conn.begin() as transaction:
-                        # Coerção de tipos para evitar erros de driver
-                        df_coerced = self._coerce_df_types_from_db_schema(df, table, schema, conn, job_name)
-                        
-                        # Carga na tabela temporária
-                        df_coerced.to_sql(temp_table_name_base, conn, if_exists='replace', index=False, schema='tempdb' if self.dialect == 'mssql' else None)
-                        
-                        merge_mode = getattr(job_config, 'merge_mode', 'legacy')
-                        self.log.info(f"[{job_name}] Executando MERGE via estratégia '{self.strategy.__class__.__name__}' (Modo: {merge_mode}).")
-                        
-                        inserted, updated = self.strategy.execute_merge(
-                            conn, 
-                            df_coerced, 
-                            temp_table_name, 
-                            target_table=table, 
-                            key_cols=keys, 
-                            compare_cols=compare_cols, 
-                            schema=schema,
-                            merge_mode=merge_mode
-                        )
-                        
-                        transaction.commit()
-                        return inserted, updated
-                finally:
-                    conn.execute(text(f"DROP TABLE IF EXISTS {temp_table_name};"))
+            # Coerção de tipos para evitar erros de driver
+            df_coerced = self._coerce_df_types_from_db_schema(df, table, schema, conn, job_name)
+            
+            # Carga na tabela temporária
+            df_coerced.to_sql(temp_table_name_base, conn, if_exists='replace', index=False, schema='tempdb' if self.dialect == 'mssql' else None)
+            
+            merge_mode = getattr(job_config, 'merge_mode', 'legacy')
+            self.log.info(f"[{job_name}] Executando MERGE via estratégia '{self.strategy.__class__.__name__}' (Modo: {merge_mode}).")
+            
+            inserted, updated = self.strategy.execute_merge(
+                conn, 
+                df_coerced, 
+                temp_table_name, 
+                target_table=table, 
+                key_cols=keys, 
+                compare_cols=compare_cols, 
+                schema=schema,
+                merge_mode=merge_mode
+            )
+            
+            # Drop da temp table
+            conn.execute(text(f"DROP TABLE IF EXISTS {temp_table_name};"))
+            
+            return inserted, updated
                     
         except Exception as e:
             detailed_error_message = f"Falha na carga para a tabela '{table}'. Erro original: {e}"
             raise DataLoadError(detailed_error_message) from e
 
 
-    def _append_to_db(self, df: pd.DataFrame, table_name: str, schema: Optional[str]) -> Tuple[int, int]:
-        df.to_sql(table_name, con=self.engine, schema=schema, if_exists=self.config.ingest_if_exists, index=False, chunksize=self.config.ingest_chunksize, method=self.config.ingest_method)
+    def _append_to_db(self, df: pd.DataFrame, table_name: str, schema: Optional[str], conn=None) -> Tuple[int, int]:
+        target = conn if conn else self.engine
+        df.to_sql(table_name, con=target, schema=schema, if_exists=self.config.ingest_if_exists, index=False, chunksize=self.config.ingest_chunksize, method=self.config.ingest_method)
         return len(df), 0
 
     def _coerce_df_types_from_db_schema(self, df: pd.DataFrame, table_name: str, schema: Optional[str], conn: Connection, job_name: str) -> pd.DataFrame:

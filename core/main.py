@@ -4,6 +4,7 @@ import importlib
 import logging.config
 import os
 import sys
+import time
 from pathlib import Path
 import traceback
 from typing import Any, List, Tuple, Union
@@ -19,7 +20,7 @@ sys.path.append(str(ROOT_DIR))
 from core.env import load_tenant_env
 from core.alerts import observer
 from core.datamat import DataMat, DataMatConfig
-from core.errors.exceptions import DataMatError, AuthenticationError, ConfigurationError
+from core.errors.exceptions import DataMatError, AuthenticationError, ConfigurationError, JobAtomicError
 from core.adapters.api_adapter import APISourceAdapter
 from core.adapters.db_adapter import DatabaseSourceAdapter
 from core.adapters.file_adapter import FileSourceAdapter
@@ -160,13 +161,20 @@ def run_tenant_pipeline(
     stg_results = []
     executed_proc_names = []
     total_rows_pipeline = 0
+    failed_jobs = []
 
     try:
         # 1. Carrega Variáveis de Ambiente
         if not load_tenant_env(tenant_id):
             msg = f"Configuração (.env) não encontrada ou inválida para '{tenant_id}'"
             observer.notify_failure(tenant_id, "Setup de Ambiente", Exception(msg))
-            return -1, {"error": msg}, []
+            return -1, {"error": msg}, [], []
+
+        # 2. Lê configurações de Jobs (depois do load_tenant_env para permitir override)
+        MAX_JOB_RETRIES = int(os.getenv("JOB_MAX_RETRIES", "1"))
+        RETRY_DELAY_SECONDS = int(os.getenv("JOB_RETRY_DELAY_SECONDS", "5"))
+        # CONTINUE_ON_ATOMIC_FAILURE: global=true, mas tenant pode sobrescrever com false
+        continue_on_atomic = os.getenv("CONTINUE_ON_ATOMIC_FAILURE", "true").lower() == "true"
 
         # 2. Importação Dinâmica
         try:
@@ -214,9 +222,18 @@ def run_tenant_pipeline(
             log.info("Iniciando execução dos jobs de STG...")
             
             for job_spec in jobs_to_run:
-                try:
-                    is_full_load_mode = False
+                is_full_load_mode = False
+                
+                if not hasattr(job_spec, '_original_truncate'):
+                    job_spec._original_truncate = getattr(job_spec, 'truncate', False)
+                if not hasattr(job_spec, '_original_incremental') and hasattr(job_spec, 'incremental_config'):
+                    job_spec._original_incremental = job_spec.incremental_config.copy() if job_spec.incremental_config else None
+                if not hasattr(job_spec, '_original_param_sequence'):
+                    job_spec._original_param_sequence = getattr(job_spec, 'param_sequence', None)
+                if not hasattr(job_spec, '_original_params'):
+                    job_spec._original_params = getattr(job_spec, 'params', None)
 
+                try:
                     # --- A. VERIFICAÇÃO DE "DIA DE CARGA ESPECIAL" (Scheduled Mode) ---
                     full_config = getattr(job_spec, 'full_load_config', None)
                     
@@ -328,22 +345,92 @@ def run_tenant_pipeline(
                         print(df.head(limit))
                         continue
 
-                    # Executa o ETL
-                    result_tuple = datamat.run_etl_job(adapter, job_spec, mapping_spec)
-                    stg_results.append(result_tuple)
+                    # Executa o ETL com retry
+                    attempt = 0
+                    job_success = False
+                    job_start_time = time.time()
                     
-                    total_rows_pipeline += (result_tuple[1] + result_tuple[2])
+                    while attempt <= MAX_JOB_RETRIES and not job_success:
+                        attempt += 1
+                        attempt_start_time = time.time()
+                        
+                        try:
+                            result_tuple = datamat.run_etl_job(adapter, job_spec, mapping_spec)
+                            stg_results.append(result_tuple)
+                            total_rows_pipeline += (result_tuple[1] + result_tuple[2])
+                            job_success = True
+                            
+                            elapsed = time.time() - job_start_time
+                            if attempt > 1:
+                                log.info(f"✅ [{job_spec.name}] Sucesso na {attempt}ª tentativa ({elapsed:.1f}s total)")
+                            else:
+                                log.info(f"✅ [{job_spec.name}] Sucesso na 1ª tentativa ({elapsed:.1f}s)")
+                            
+                        except JobAtomicError as ae:
+                            elapsed_attempt = time.time() - attempt_start_time
+                            
+                            if attempt <= MAX_JOB_RETRIES:
+                                log.warning(f"🔄 [{job_spec.name}] Tentativa {attempt}/{MAX_JOB_RETRIES + 1} falhou ({elapsed_attempt:.1f}s). Retry em {RETRY_DELAY_SECONDS}s... Erro: {ae}")
+                                time.sleep(RETRY_DELAY_SECONDS)
+                                continue
+                            else:
+                                total_elapsed = time.time() - job_start_time
+                                log.error(f"❌ [{job_spec.name}] Rollback após {MAX_JOB_RETRIES + 1} tentativas ({total_elapsed:.1f}s total): {ae}")
+                                failed_jobs.append({
+                                    "job": job_spec.name,
+                                    "error": str(ae.original_error) if ae.original_error else str(ae),
+                                    "attempts": attempt
+                                })
+                                observer.notify_failure(tenant_id, f"ROLLBACK: {job_spec.name}", ae)
+                                job_success = False
+                                
+                                if not continue_on_atomic:
+                                    log.info("🔴 CONTINUE_ON_ATOMIC_FAILURE=false. Interrompendo pipeline.")
+                                    raise
+                                
+                                log.info("🟢 CONTINUE_ON_ATOMIC_FAILURE=true. Continuando para o próximo job...")
+                                break
+                                
+                        except AuthenticationError as auth_err:
+                            log.critical(f"⛔ FALHA DE AUTENTICAÇÃO no job '{job_spec.name}': {auth_err}")
+                            observer.notify_failure(tenant_id, f"AUTH: {job_spec.name}", auth_err)
+                            raise 
 
-                except AuthenticationError as auth_err:
-                    log.critical(f"⛔ FALHA DE AUTENTICAÇÃO no job '{job_spec.name}': {auth_err}")
-                    observer.notify_failure(tenant_id, f"AUTH: {job_spec.name}", auth_err)
-                    raise 
-
-                except (DataMatError, Exception) as e:
-                    log.critical(f"Job '{job_spec.name}' falhou: {e}", exc_info=True)
-                    datamat.log_etl_error(process_name=job_spec.name, message=str(e))
-                    observer.notify_failure(tenant_id, job_spec.name, e)
-                    raise Exception(f"Falha no Job '{job_spec.name}': {e}") from e
+                        except (DataMatError, Exception) as e:
+                            elapsed_attempt = time.time() - attempt_start_time
+                            log.critical(f"❌ [{job_spec.name}] Falhou na {attempt}ª tentativa ({elapsed_attempt:.1f}s): {e}", exc_info=True)
+                            datamat.log_etl_error(process_name=job_spec.name, message=str(e))
+                            failed_jobs.append({
+                                "job": job_spec.name,
+                                "error": str(e),
+                                "attempts": attempt
+                            })
+                            observer.notify_failure(tenant_id, job_spec.name, e)
+                            job_success = False
+                            break
+                    
+                    if not job_success and attempt > MAX_JOB_RETRIES:
+                        log.warning(f"🔄 [{job_spec.name}] Pulando para o próximo job...")
+                
+                except Exception as job_ex:
+                    log.error(f"❌ [{job_spec.name}] Erro inesperado no job: {job_ex}")
+                    failed_jobs.append({
+                        "job": job_spec.name,
+                        "error": str(job_ex)
+                    })
+                    observer.notify_failure(tenant_id, job_spec.name, job_ex)
+                
+                finally:
+                    if hasattr(job_spec, '_original_truncate'):
+                        job_spec.truncate = job_spec._original_truncate
+                    if hasattr(job_spec, '_original_incremental') and job_spec.incremental_config:
+                        job_spec.incremental_config = job_spec._original_incremental
+                    if hasattr(job_spec, '_original_param_sequence'):
+                        job_spec.param_sequence = job_spec._original_param_sequence
+                    if hasattr(job_spec, '_original_params'):
+                        job_spec.params = job_spec._original_params
+            
+            log.info("Flag '--procs-only' inativa. Prosseguindo com jobs de STG.")
         else:
             log.info("Flag '--procs-only' ativa. Pulando a execução dos jobs de STG.")
 
@@ -367,11 +454,11 @@ def run_tenant_pipeline(
 
     except Exception as e:
         log.critical(f"Erro inesperado no pipeline do tenant '{tenant_id}': {e}", exc_info=True)
-        return -1, {"error": str(e), "traceback": traceback.format_exc()}, []
+        return -1, {"error": str(e), "traceback": traceback.format_exc()}, [], []
     
     log.info(f"================ FINALIZANDO PIPELINE PARA O TENANT: {tenant_id} ================")
     
-    return total_rows_pipeline, stg_results, executed_proc_names
+    return total_rows_pipeline, stg_results, executed_proc_names, failed_jobs
 
 
 if __name__ == "__main__":
