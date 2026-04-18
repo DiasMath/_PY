@@ -37,10 +37,53 @@ Parâmetros que gerenciam o ciclo de vida dos dados e o volume transacionado no 
   * `"legacy"`: Método agnóstico que compara linha a linha usando tabelas temporárias. Mais lento, porém seguro se a tabela MySQL não possuir restrições severas de chave.
   * `"iodku"`: Usa a instrução nativa do MySQL `INSERT ... ON DUPLICATE KEY UPDATE`. Extremamente performático, mas falhará se a tabela destino não tiver uma `PRIMARY KEY` ou `UNIQUE KEY` correspondente à chave de negócio.
 * **`truncate`** *(bool, default=False)*: Se `True`, o orquestrador fará um `TRUNCATE TABLE` limpando todo o histórico do MySQL antes de iniciar a carga. Mandatório para "Cargas Full" manuais.
-* **`full_load_config`** *(dict, opcional)*: Permite o agendamento de uma Carga Full autônoma. Se o dia da semana bater com a regra, o job ignora a extração incremental e limpa a tabela.
-  * *Uso prático:* `{"weekday": 6, "truncate": True}` (Aos Domingos, refaz toda a base para capturar dados retroativos alterados no sistema de origem).
-* **`incremental_config`** *(dict, opcional)*: Configura a "janela móvel" (Rolling Window) de extração. Essencial para não sobrecarregar as APIs buscando anos de histórico todos os dias.
-  * *Uso prático:* `{"enabled": True, "days_to_load": 30, "date_param_start": "dataInicial", "date_param_end": "dataFinal"}`.
+
+### 📅 incremental_config
+
+Configura a "janela móvel" (Rolling Window) de extração. Essencial para não sobrecarregar as APIs buscando anos de histórico todos os dias.
+
+```python
+incremental_config={
+    "enabled": True,                    # Ativa/desativa a carga incremental
+    "days_to_load": 30,                 # Quantos dias atrás buscar (a partir de hoje)
+    "date_param_start": "dataInicial",  # Nome do parâmetro de data inicial na API
+    "date_param_end": "dataFinal",      # Nome do parâmetro de data final na API
+    "date_format": "dd/mm/yyyy",        # Formato da data (padrão: yyyy-mm-dd)
+    "date_filter_field": "tipoFiltro",  # Opcional: campo extra de filtro
+    "date_filter_value": "V"            # Opcional: valor do filtro extra
+}
+```
+
+**Formatos de data suportados:**
+
+| Formato | String | Exemplo de Saída |
+|---------|--------|------------------|
+| ISO padrão | `yyyy-mm-dd` | 2026-04-17 |
+| Brasileiro | `dd/mm/yyyy` | 17/04/2026 |
+| Americano | `mm/dd/yyyy` | 04/17/2026 |
+| Com barras | `yyyy/mm/dd` | 2026/04/17 |
+| Com horário | `yyyy-mm-dd HH:MM:SS` | 2026-04-17 14:30:00 |
+
+> **Nota:** Se `date_format` não for informado, o padrão será `yyyy-mm-dd` (ISO).
+> Não é necessário usar `%` - o sistema converte automaticamente.
+
+### 📅 full_load_config
+
+Permite o agendamento de uma Carga Full autônoma. Se o dia da semana bater com a regra, o job ignora a extração incremental e limpa a tabela.
+
+```python
+full_load_config={
+    "weekday": 6,                       # Dia da semana (0=Segunda, 6=Domingo)
+    "truncate": True,                   # Limpa a tabela antes da carga
+    "years": [2025, 2026],              # Anos para carregar (cria sequência de datas)
+    "date_param_start": "dataInicial",  # Nome do parâmetro de data inicial na API
+    "date_param_end": "dataFinal",      # Nome do parâmetro de data final na API
+    "date_format": "dd/mm/yyyy",        # Formato da data (padrão: yyyy-mm-dd)
+    "date_filter_param": "tipoData",    # Opcional: parâmetro extra de filtro
+    "date_filter_value": "V"            # Opcional: valor do filtro extra
+}
+```
+
 * **`params`** *(dict, opcional)*: Filtros estáticos enviados na URL da API ou na Query do banco. Ex: `{"situacao": 1, "tipo": "V"}`.
 * **`param_matrix`** *(dict, opcional)*: O multiplicador de Jobs. Força o adaptador a realizar o fluxo inteiro de extração para cada item de uma lista. Ex: `{"situacao": [1, 2, 3]}` rodará o pipeline inteiro três vezes, uma para cada situação.
 * **`param_sequence`** *(list, opcional)*: Encadeamento de parâmetros para requisições que exigem passos ordenados ou paginação baseada em cursor complexo.
@@ -144,13 +187,44 @@ Job(
         "enabled": True,
         "date_param_start": "dataInicial",
         "date_param_end": "dataFinal",
+        "date_format": "dd/mm/yyyy",  # Formato brasileiro
         "days_to_load": 30
     }
 )
-Exemplo 2: O Roteador Transparente do Google Drive
+```
+
+### Exemplo 2: Carga Full com Formato de Data Personalizado
+*Carrega dados de anos anteriores usando formato brasileiro de data.*
+
+```python
+Job(
+    name="Carga STG Notas Fiscais Full",
+    type="api",
+    map_id="map_bling_notas_fiscais",
+    db_name="DB_STG_NAME",
+    table="tbSTG_BLING_NotasFiscais",
+    endpoint="notas_fiscais",
+    auth=BLING_OAUTH_CONFIG,
+    paging={"mode": "page", "page_param": "pagina", "size_param": "limite", "size": 100},
+    data_path="data",
+    truncate=True,
+    
+    # Carga Full aos domingos
+    full_load_config={
+        "weekday": 6,  # Domingo
+        "truncate": True,
+        "years": [2024, 2025, 2026],
+        "date_param_start": "dataEmissaoInicial",
+        "date_param_end": "dataEmissaoFinal",
+        "date_format": "dd/mm/yyyy"  # Formato brasileiro
+    }
+)
+```
+
+### Exemplo 3: O Roteador Transparente do Google Drive
 Faz download seguro de um arquivo de fechamento financeiro, salva na pasta de staging local e processa os dados com a resiliência do FileAdapter.
 
-Python
+```Python
 Job(
     name="Carga Movimentações Fechamento (Drive)",
     type="google_drive",

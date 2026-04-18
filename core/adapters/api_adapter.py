@@ -64,8 +64,11 @@ class APISourceAdapter:
         max_passes: int = 1,
         id_key: str = "id",
         parent_sync: Optional[Dict] = None,
-        inherit_from_parent: Optional[Dict] = None
+        inherit_from_parent: Optional[Dict] = None,
+        _session: Optional[requests.Session] = None,
+        _http_get: Optional[callable] = None
     ):
+        self.endpoint = endpoint
         self.paging = paging or {}
         self.base_params = params or {}
         self.param_matrix = param_matrix or {}
@@ -81,7 +84,8 @@ class APISourceAdapter:
         self.parent_sync = parent_sync
         self.inherit_from_parent = inherit_from_parent or {}
 
-        self._session = requests.Session()
+        self._session = _session or requests.Session()
+        self._http_get = _http_get or self._session.get
         self._max_retries = int(os.getenv("API_MAX_RETRIES", "3"))
         self._backoff_base = float(os.getenv("API_BACKOFF_BASE", "0.5"))
         self._timeout = int(os.getenv("API_TIMEOUT", "30"))
@@ -138,11 +142,11 @@ class APISourceAdapter:
         for i in range(self._max_retries):
             rate_limiter.wait()
             try:
-                response = self._session.get(url, headers=self._get_headers(), params=params, timeout=self._timeout)
+                response = self._http_get(url, headers=self._get_headers(), params=params, timeout=self._timeout)
                 if response.status_code == 401 and self._oauth_client:
                     log.warning("Recebido status 401. Forçando refresh do token e tentando novamente...")
                     self._oauth_client.refresh()
-                    response = self._session.get(url, headers=self._get_headers(), params=params, timeout=self._timeout)
+                    response = self._http_get(url, headers=self._get_headers(), params=params, timeout=self._timeout)
                 response.raise_for_status()
                 return response
             except requests.exceptions.RequestException as e:
@@ -311,6 +315,14 @@ class APISourceAdapter:
             num_records = len(page_data)
             all_rows.extend(page_data)
             log.info(f"   -> Recebidos: {num_records} registos | Total acumulado na passagem: {len(all_rows)}")
+            
+            if self.row_limit and len(all_rows) >= self.row_limit:
+                excess = len(all_rows) - self.row_limit
+                if excess > 0:
+                    all_rows = all_rows[:self.row_limit]
+                    log.info(f"   -> Aplicado row_limit: removidos {excess} registros extras")
+                log.info(f"   -> Limite de {self.row_limit} linhas atingido. Encerrando.")
+                break
             
             if num_records == 0:
                 consecutive_empty_pages += 1

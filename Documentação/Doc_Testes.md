@@ -5,6 +5,21 @@ O objetivo desta suíte é garantir a integridade das conexões (OAuth2), valida
 
 ---
 
+## 📁 Estrutura dos Testes
+
+| Arquivo | Descrição |
+|---------|-----------|
+| `test_adapters.py` | **Testes unitários completos de todos os adapters** (70+ testes com mocks) |
+| `test_integration.py` | **Testes de integração com dados reais** (7 testes) |
+| `test_bling_oauth2.py` | Validação de autenticação OAuth2 |
+| `check_token_status.py` | Verificação de token (TTL) |
+| `simulate_daily_execution.py` | Simulação de extração via API |
+| `test_alerts.py` | Teste de notificações (Telegram/Email) |
+| `test_atomic_rollback.py` | Teste de rollback transacional |
+| `test_utils.py` | Utilitários de teste |
+
+---
+
 ## 🚀 Como Executar
 
 A execução é centralizada pelo orquestrador `run_tests.py`.
@@ -14,46 +29,115 @@ A execução é centralizada pelo orquestrador `run_tests.py`.
 ### Sintaxe Básica
 
 ```bash
-  python -m core.tests.run_tests <CLIENT_ID> --test <MODO>
+python -m core.tests.run_tests <CLIENT_ID> --test <MODO>
 ```
 
-Exemplos de Uso
-1. Bateria Completa (Recomendado)
-Executa todos os testes sequencialmente: verifica token, testa fluxo OAuth2 completo e simula extração.
+### Modos de Teste Disponíveis
 
-```bash 
-  python -m core.tests.run_tests HASHTAG --test all
+| Modo | Descrição |
+|------|------------|
+| `all` | Executa todos os testes sequencialmente |
+| `status` | Verifica status do token (TTL) |
+| `complete` | Valida autenticação OAuth2 completa |
+| `simulate` | Simula extração de dados (5 registros) |
+| `integration` | **Testes de integração com dados reais** (requer .env do cliente) |
+| `adapters` | **Testes unitários dos adapters** (usa mocks, não requer dados reais) |
+| `alerts` | Testa notificações Telegram/Email |
+| `atomic_rollback` | Testa rollback transacional |
+
+---
+
+## 🧪 Testes de Integração (`test_integration.py`)
+
+Estes testes executam cenários **reais** contra a API do cliente e banco de dados, usando configurações do `.env` do tenant.
+
+### O que é testado?
+
+| Teste | Descrição | Variáveis do .env |
+|-------|-----------|-------------------|
+| **API Pagination** | Paginação real da API | `TEST_API_ENDPOINT`, `TEST_API_PAGE_SIZE`, `TEST_PAGINATION_MODE`, `TEST_API_DATA_PATH` |
+| **API Row Limit** | Limite de linhas (row_limit) - agora respeita o limite corretamente | `TEST_API_ROW_LIMIT` |
+| **API Param Matrix** | Múltiplas combinações de parâmetros | `TEST_API_ENDPOINT` |
+| **API Retry Behavior** | Comportamento de retry em falhas (mock 500→200) | (mock interno) |
+| **Database Query** | Execução de SQL real | `TEST_DB_URL`, `TEST_DB_QUERY` |
+| **Parent-Child Sync** | Sincronização hierárquica (ex: produtos → estoques/saldos) | `TEST_PARENT_ENDPOINT`, `TEST_CHILD_ENDPOINT`, `TEST_CHILD_PARAM_NAME`, `TEST_CHILD_INJECT_AS` |
+| **Rate Limiting** | Controle de taxa de requisições | `TEST_API_DELAY_BETWEEN_MS` |
+
+### Variáveis de Ambiente (no .env do tenant)
+
+```bash
+# Configurações de API
+TEST_API_ENDPOINT=produtos
+TEST_API_PAGE_SIZE=50
+TEST_API_ROW_LIMIT=10
+TEST_API_DATA_PATH=data
+TEST_PAGINATION_MODE=page
+TEST_PAGINATION_PAGE_PARAM=page
+TEST_PAGINATION_SIZE_PARAM=limit
+
+# Parent-Child Sync (ex: produtos -> estoques/saldos)
+TEST_PARENT_ENDPOINT=produtos
+TEST_CHILD_ENDPOINT=estoques/saldos
+TEST_PARENT_CHUNK_SIZE=50
+TEST_CHILD_PARAM_NAME=idsProdutos[]    # Parametro para injetar IDs no endpoint filho
+TEST_CHILD_INJECT_AS=param              # 'param' ou 'url'
+
+# Database
+TEST_DB_URL=sqlite:///:memory:
+TEST_DB_QUERY=SELECT 1 as test
+
+# Rate Limiting
+TEST_API_DELAY_BETWEEN_MS=500
 ```
 
-2. Verificar Status do Token
-Verifica se o arquivo de token existe e calcula o tempo restante de vida (TTL) sem fazer chamadas de rede. Útil para checagens rápidas.
+### Como executar
 
-`python -m core.tests.run_tests HASHTAG --test status`
+```bash
+python -m core.tests.run_tests LOJAJUNTOS --test integration
+```
 
-3. Teste de Autenticação (OAuth2)
-Valida as variáveis de ambiente e força um ciclo completo de autenticação (pode abrir o navegador para login). Use isso para gerar um novo token do zero.
+---
 
-`python -m core.tests.run_tests HASHTAG --test complete`
+## 🧪 Testes de Adapters (`test_adapters.py`)
 
-4. Simulação de Extração (Adapter)
-Carrega as configurações reais do cliente (jobs.py), instancia o APISourceAdapter com a configuração real e tenta baixar 5 registros da API. Valida se o parâmetro id_key e a conexão com a API estão funcionais.
+Testes **unitários** que usam mocks para testar cada adapter isoladamente. **Não requer dados reais** nem conexão externa.
 
-  `python -m core.tests.run_tests HASHTAG --test simulate`
+### Cobertura de Testes
+
+| Adapter | Testes | O que é testado |
+|---------|--------|-----------------|
+| **adapter_utils** | 15 | Credenciais Google, criação de serviços, download, conversão para DataFrame |
+| **GoogleDriveAdapter** | 4 | Autenticação, download de arquivos |
+| **GoogleSheetsAdapter** | 10 | Modo direto (API), modo download (export), extração de nomes de abas |
+| **FileSourceAdapter** | 10 | Leitura CSV, TXT, Excel com diferentes delimitadores e opções |
+| **DatabaseSourceAdapter** | 6 | Execução de queries com parâmetros |
+| **APISourceAdapter** | 19 | OAuth2, retry, paginação, param_matrix, parent-child, enrich, rate limiting |
+| **get_job_adapter** | 7 | Fábrica de criação de adapters por tipo |
+
+### Como executar
+
+```bash
+# Executar todos os testes de adapters
+python -m core.tests.run_tests <CLIENT_ID> --test adapters
+
+# Executar apenas um módulo específico
+python -m pytest core/tests/test_adapters.py::TestAPISourceAdapter -v
+
+# Executar um teste específico
+python -m pytest core/tests/test_adapters.py::TestAPISourceAdapter::test_make_request_with_retry -v
+```
 
 ### 📋 Detalhamento dos Testes
 
-Abaixo está a descrição técnica do que cada módulo de teste realiza:
-
-Modo (--test)   Script Responsável              O que é testado?
-`status`          `check_token_status.py`           Validação Passiva: • Localiza o arquivo de tokens em `.secrets/.`• Lê o JSON e verifica se `access_token` e `refresh_token` existem.• Calcula o tempo de expiração (expires_at) e alerta se estiver vencido.
-
-`complete`        `test_bling_oauth2.py`            Validação de Autenticação:• Verifica se `OAUTH_CLIENT_ID`, `SECRET` e `REDIRECT_URI` estão no `.env`.• Inicia o fluxo OAuth2: Abre navegador → Captura Code → Troca por Token.• Testa o Refresh Token para garantir que a renovação automática funciona.
-
-`simulate`        `simulate_daily_execution.py`     Validação de Integração:• Carrega dinamicamente os Jobs do cliente `(tenants.<ID>.pipelines.jobs)`.• Seleciona o primeiro Job do tipo 'api'.• Instancia o APISourceAdapter com a configuração real.• Executa `extract_raw()` com limite de 5 linhas.• Valida se o parâmetro id_key e a conexão com a API estão funcionais.
-
-`alerts`	        `test_alerts.py`	                Validação de Notificações: Envia mensagens reais de teste (Sucesso e Falha Simulada) para o Telegram/Email configurados no .env, validando credenciais e formatação.
-
-`atomic_rollback`  `test_atomic_rollback.py`       Teste de Rollback Atômico: Valida comportamento transacional (rollback automatico, truncate+rollback, continuidade e interrupção do pipeline).
+| Modo (--test) | Script Responsável | O que é testado? |
+|---------------|-------------------|------------------|
+| `status` | `check_token_status.py` | Validação Passiva: • Localiza o arquivo de tokens em `.secrets/.`• Lê o JSON e verifica se `access_token` e `refresh_token` existem• Calcula o tempo de expiração (expires_at) e alerta se estiver vencido |
+| `complete` | `test_bling_oauth2.py` | Validação de Autenticação:• Verifica se `OAUTH_CLIENT_ID`, `SECRET` e `REDIRECT_URI` estão no `.env`• Inicia o fluxo OAuth2: Abre navegador → Captura Code → Troca por Token• Testa o Refresh Token para garantir que a renovação automática funciona |
+| `simulate` | `simulate_daily_execution.py` | Validação de Integração:• Carrega dinamicamente os Jobs do cliente `(tenants.<ID>.pipelines.jobs)`• Seleciona o primeiro Job do tipo 'api'• Instancia o APISourceAdapter com a configuração real• Executa `extract_raw()` com limite de 5 linhas• Valida se o parâmetro id_key e a conexão com a API estão funcionais |
+| `integration` | `test_integration.py` | **Testes reais contra API/Banco**:• Paginação, row_limit (corrigido), param_matrix• Retry behavior (com mock de falha)• Queries reais no banco de dados• Parent-Child sync (produtos → estoques/saldos)• Rate limiting |
+| `adapters` | `test_adapters.py` | **Testes unitários com mocks**:• Todos os adapters (70+ testes)• Não requer dados reais• Executa via pytest diretamente |
+| `alerts` | `test_alerts.py` | Validação de Notificações: Envia mensagens reais de teste (Sucesso e Falha Simulada) para o Telegram/Email configurados no .env |
+| `atomic_rollback` | `test_atomic_rollback.py` | Teste de Rollback Atômico: Valida comportamento transacional (rollback automático, truncate+rollback, continuidade e interrupção) |
 
 
 ### ⚙️ Pré-requisitos e Configuração
@@ -89,9 +173,19 @@ API_BASE_URL=[https://www.bling.com.br/Api/v3](https://www.bling.com.br/Api/v3)
 
 ### 🛠️ Solução de Problemas
 
+🔴 Erro: 401 Unauthorized nos Testes de Integração
+
+- Causa: Token OAuth2 expirado ou inválido
+- Solução: Execute primeiro `python -m core.tests.run_tests <CLIENTE> --test complete` para gerar/renovar o token
+
 🔴 Erro: ModuleNotFoundError: No module named 'core'
 
 - Causa: Você tentou rodar o script de dentro da pasta `core/tests` ou usou `python run_tests.py` direto.Solução: Volte para a raiz do projeto e execute como módulo:`python -m core.tests.run_tests` ...
+
+🔴 Erro: Teste de integração trava / timeout
+
+- Causa: Endpoint muito grande (muitas páginas) ou API lenta
+- Solução: Configure `TEST_API_ROW_LIMIT` no .env para limitar o número de registros buscados
 
 🔴 Erro: Arquivo de token NÃO ENCONTRADO 
 

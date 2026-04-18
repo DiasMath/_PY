@@ -35,6 +35,7 @@ class Job:
         #    "days_to_load": 7, 
         #    "date_param_start": "dataInicial", 
         #    "date_param_end": "dataFinal",
+        #    "date_format": "dd/mm/yyyy",   # Opcional - formato da data (padrão: yyyy-mm-dd)
         #    "date_filter_field": "tipoFiltro",  # Opcional (solicitado)
         #    "date_filter_value": "V"            # Opcional (solicitado)
         # }
@@ -47,6 +48,7 @@ class Job:
         #     "years": [2025, 2026],
         #     "date_param_start": "dataEmissaoInicial",
         #     "date_param_end": "dataEmissaoFinal",
+        #     "date_format": "dd/mm/yyyy",   # Opcional - formato da data (padrão: yyyy-mm-dd)
         #     "date_filter_param": "tipoData", # Opcional
         #     "date_filter_value": "V"         # Opcional
         # },
@@ -98,7 +100,9 @@ class Job:
     # ==========================================
     # 5. ESPECÍFICOS: ARQUIVOS LOCAIS (File)
     # ==========================================
-    file: Optional[str] = None      # Caminho físico ou destino final do download (ex: "tenants/LOJAJUNTOS/data/arquivo.csv").
+    # NOTE: 'file' = leitura (File Adapter). 'destination_path' = escrita (Drive/Sheets download).
+    file: Optional[str] = None      # Caminho físico do arquivo local para LEITURA (File Adapter).
+    destination_path: Optional[str] = None  # Caminho de DESTINO para downloads (Google Drive/Sheets).
     sheet: Optional[str] = None     # Nome da aba a ser lida, caso o arquivo seja um Excel (.xlsx).
     delimiter: Optional[str] = ';'  # Delimitador usado se o arquivo for um .csv (padrão é ponto-e-vírgula).
 

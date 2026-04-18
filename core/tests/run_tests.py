@@ -5,8 +5,14 @@ Centraliza a execução de verificações de ambiente, autenticação e simulaç
 """
 from __future__ import annotations
 import sys
+import os
 import argparse
 from pathlib import Path
+
+# Corrige encoding para UTF-8 no Windows
+if sys.platform == 'win32':
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 # Garante que a raiz do projeto esteja no sys.path para imports absolutos funcionarem
 # mesmo se o script for chamado de dentro da pasta tests.
@@ -47,6 +53,23 @@ def run_test(test_name: str, client_id: str) -> bool:
         elif test_name == "alerts":
             from core.tests.test_alerts import test_alerts_integration
             return test_alerts_integration(client_id)
+        
+        elif test_name == "adapters":
+            import subprocess
+            venv_python = project_root / ".venv" / "Scripts" / "python.exe"
+            if venv_python.exists():
+                python_exec = str(venv_python)
+            else:
+                python_exec = "python"
+            result = subprocess.run(
+                [python_exec, "-m", "pytest", str(project_root / "core/tests/test_adapters.py"), "-v", "--tb=short"],
+                capture_output=False
+            )
+            return result == 0
+        
+        elif test_name == "integration":
+            from core.tests.test_integration import run_integration_tests
+            return run_integration_tests(client_id)
             
         else:
             print(f"❌ Teste desconhecido: {test_name}")
@@ -68,6 +91,8 @@ def run_all_tests(client_id: str) -> dict:
     tests = [
         ("status", "Verificação de Status do Token"),
         ("alerts", "Verificação de Envio de Alertas"),
+        ("adapters", "Testes Unitários dos Adapters"),
+        ("integration", "Testes de Integração (API/DB)"),
         ("complete", "Teste de Fluxo OAuth2 (Refresh/API)"),
         ("simulate", "Simulação de Extração (Adapter)")
     ]
@@ -109,7 +134,7 @@ def main():
     parser.add_argument("client_id", help="ID do cliente (ex: HASHTAG, LOJAJUNTOS)")
     parser.add_argument(
         "--test", 
-        choices=["status", "complete", "simulate", "alerts", "all"],
+        choices=["status", "complete", "simulate", "alerts", "adapters", "integration", "all"],
         default="all",
         help="Qual teste executar (padrão: all)"
     )

@@ -1,8 +1,9 @@
 import argparse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 import importlib
 import logging.config
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -11,6 +12,44 @@ from typing import Any, List, Tuple, Union
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+
+
+def normalize_date_format(format_str: str) -> str:
+    """
+    Converte formatos de data amigáveis para o formato strftime do Python.
+    
+    Exemplos de entrada -> saída:
+        "dd/mm/yyyy"   -> "%d/%m/%Y"
+        "dd-mm-yyyy"   -> "%d-%m-%Y"
+        "yyyy-mm-dd"   -> "%Y-%m-%d"
+        "yyyy/mm/dd"   -> "%Y/%m/%d"
+        "mm/dd/yyyy"   -> "%m/%d/%Y"
+        "dd/mm/yyyy HH:MM" -> "%d/%m/%Y %H:%M"
+        "yyyy-mm-dd HH:MM:SS" -> "%Y-%m-%d %H:%M:%S"
+    
+    Se já conter %, retorna o padrão (já é formato strftime).
+    """
+    if not format_str:
+        return "%Y-%m-%d"
+    
+    if "%" in format_str:
+        return format_str
+    
+    conversion_map = {
+        "yyyy": "%Y",
+        "yy": "%y",
+        "mm": "%m",
+        "dd": "%d",
+        "HH": "%H",
+        "MM": "%M",
+        "SS": "%S",
+    }
+    
+    result = format_str
+    for key, value in conversion_map.items():
+        result = result.replace(key, value)
+    
+    return result
 
 # Adiciona o diretório raiz ao path para permitir imports absolutos
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -126,17 +165,21 @@ def get_job_adapter(job_spec: Any, limit: int = 0, mapping_spec: Any = None) -> 
         )
     
     elif job_spec.type == "google_sheets":
+        # NOTE: destination_path é opcional. Se fornecido, baixa o arquivo localmente.
+        # Se None, acessa dados diretamente via API (modo direto).
         return GoogleSheetsAdapter(
             credentials_path=getattr(job_spec, 'auth', {}).get('credentials_path'),
             spreadsheet_id=getattr(job_spec, 'spreadsheet_id', None),
-            sheet_range=getattr(job_spec, 'sheet_range', None)
+            sheet_range=getattr(job_spec, 'sheet_range', None),
+            destination_path=getattr(job_spec, 'destination_path', None)
         )
         
     elif job_spec.type == "google_drive":
+        # NOTE: destination_path é obrigatório para Drive (sempre baixa o arquivo).
         return GoogleDriveAdapter(
             credentials_path=getattr(job_spec, 'auth', {}).get('credentials_path'),
             file_id=getattr(job_spec, 'file_id', None),
-            destination_path=getattr(job_spec, 'file', None),
+            destination_path=getattr(job_spec, 'destination_path', None),
             delimiter=getattr(job_spec, 'delimiter', ';'),
             sheet=getattr(job_spec, 'sheet', None)
         )
@@ -262,6 +305,7 @@ def run_tenant_pipeline(
                             if years:
                                 param_start = full_config.get('date_param_start')
                                 param_end = full_config.get('date_param_end')
+                                date_format = normalize_date_format(full_config.get("date_format", "%Y-%m-%d"))
                                 
                                 if param_start and param_end:
                                     if getattr(job_spec, 'param_sequence', None) is None:
@@ -270,8 +314,8 @@ def run_tenant_pipeline(
                                     # Cria um "Par de Datas" para cada ano exato e adiciona à sequência
                                     for year in years:
                                         combo = {
-                                            param_start: f"{year}-01-01",
-                                            param_end: f"{year}-12-31"
+                                            param_start: date(year, 1, 1).strftime(date_format),
+                                            param_end: date(year, 12, 31).strftime(date_format)
                                         }
                                         job_spec.param_sequence.append(combo)
                                     
@@ -300,7 +344,7 @@ def run_tenant_pipeline(
                         if param_start:
                             end_date = datetime.now()
                             start_date = end_date - timedelta(days=days)
-                            date_format = "%Y-%m-%d"
+                            date_format = normalize_date_format(inc_config.get("date_format", "%Y-%m-%d"))
                             
                             if getattr(job_spec, 'params', None) is None: 
                                 job_spec.params = {}

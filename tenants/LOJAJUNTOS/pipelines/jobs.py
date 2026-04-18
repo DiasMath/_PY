@@ -114,6 +114,43 @@ JOBS: List[Job] = [
     ),
 
     Job(
+        name="Carga STG Bling Caixas e Bancos",
+        map_id="map_bling_caixas_bancos",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_CaixasBancos",
+        endpoint="caixas",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path="data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        max_passes=1,
+        # params={
+        #     "dataInicial": "01/01/2026",
+        #     "dataFinal": "31/12/2026",
+        # },
+        incremental_config={
+            "enabled": True,
+            "date_param_start": "dataInicial",
+            "date_param_end": "dataFinal",
+            "date_format": "dd/mm/yyyy",
+            "days_to_load": 90
+        },
+        full_load_config={
+            "weekday": 6, # Domingo
+            "truncate": True,
+            "years": [2025, 2026, 2027, 2028, 2029, 2030],
+            "date_param_start": "dataInicial",
+            "date_param_end": "dataFinal",
+            "date_format": "dd/mm/yyyy",
+        },
+    ),
+
+    Job(
         name="Carga Temporaria STG Bling File Contas Pagar e Receber",
         map_id="temp_map_bling_drive_contas_pagar_e_receber",
         type="file",

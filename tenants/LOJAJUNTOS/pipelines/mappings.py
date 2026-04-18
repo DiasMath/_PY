@@ -132,22 +132,44 @@ MAPPINGS = {
         }               
     ),
 
-        # Temporário enquanto o Filipe não resolve a questão de baixar as contas R e P das contas a pagar e receber.
-        "temp_map_bling_drive_contas_pagar_e_receber": MappingSpec(
+    "temp_map_bling_drive_contas_pagar_e_receber": MappingSpec(
+            src_to_tgt={
+                "Id"                    : "CodigoMovimentacaoFinanceiraOrigem",
+                "Data"                  : "DataCompetencia",
+                "Cliente/Fornecedor"    : "NomeContato",
+                "CPF/CNPJ"              : "CPF/CNPJ",
+                "Categoria"             : "Categoria",
+                "Histórico"             : "Historico",
+                "Tipo"                  : "Tipo",
+                "Valor"                 : "Valor",
+                "Banco"                 : "Banco",
+                "Período"               : "PeriodoExtracao",
+            },
+            key_cols=["CodigoMovimentacaoFinanceiraOrigem"],
+            validation_rules={ "CodigoMovimentacaoFinanceiraOrigem" : {"nullable": False, "unique": True}}               
+        ),
+
+
+    "map_bling_caixas_bancos": MappingSpec(
         src_to_tgt={
-            "Id"                    : "CodigoMovimentacaoFinanceiraOrigem",
-            "Data"                  : "DataCompetencia",
-            "Cliente/Fornecedor"    : "NomeContato",
-            "CPF/CNPJ"              : "CPF/CNPJ",
-            "Categoria"             : "Categoria",
-            "Histórico"             : "Historico",
-            "Tipo"                  : "Tipo",
-            "Valor"                 : "Valor",
-            "Banco"                 : "Banco",
-            "Período"               : "PeriodoExtracao",
+            "id"                    : "CodigoLancamentoOrigem",
+            "debCred"               : "FlagDebitoCredito",
+            "saldo"                 : "Saldo",
+            "situacao"              : "Situacao",
+            "transferencia"         : "Transferencia",
+            "tipoLancamento"        : "TipoLancamento",
+            "data"                  : "Data",
+            "competencia"           : "DataCompetencia",
+            "valor"                 : "Valor",
+            "observacoes"           : "Observacoes",
+            "descricao"             : "Descricao",
+            "categoria.id"          : "CodCategoriaFinanceira",
+            "contato.id"            : "CodContato",
+            "origem.id"             : "CodNotaFiscalOrigem",
+            "contaFinanceira.id"    : "CodContaContabil",
         },
-        key_cols=["CodigoMovimentacaoFinanceiraOrigem"],
-        validation_rules={ "CodigoMovimentacaoFinanceiraOrigem" : {"nullable": False, "unique": True}}               
+        key_cols=["CodigoLancamentoOrigem"],
+        validation_rules={ "CodigoLancamentoOrigem" : {"nullable": False, "unique": True}}               
     ),
 
     # =========== FORMAS PAGAMENTO =========== #

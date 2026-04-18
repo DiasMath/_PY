@@ -512,7 +512,8 @@ class DataMat:
                     # Correção vetorial (substitui o antigo hack lento com apply)
                     if df[col].dtype == 'object':
                         # Identifica onde termina com .0 e o que vem antes são dígitos
-                        mask = df[col].str.endswith('.0', na=False) & df[col].str[:-2].str.isdigit().fillna(False)
+                        is_digit = df[col].str[:-2].str.isdigit()
+                        mask = df[col].str.endswith('.0', na=False) & is_digit.notna() & is_digit
                         if mask.any():
                             df.loc[mask, col] = df[col].loc[mask].str[:-2]
 
