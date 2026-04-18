@@ -438,19 +438,17 @@ class DataMat:
 
         keys = self._get_effective_keys(job_config, mapping_spec)
         
+        if not keys:
+            return self._append_to_db(df, table, schema, conn)
+        
+        compare_cols = getattr(mapping_spec, "compare_cols", None)
+        temp_table_name_base = self._get_temp_table_name(job_name)
+        temp_table_prefix = "##" if self.dialect == 'mssql' else ""
+        temp_table_name = f"{temp_table_prefix}{temp_table_name_base}"
+        
         try:
-            if not keys:
-                return self._append_to_db(df, table, schema, conn)
-            
-            compare_cols = getattr(mapping_spec, "compare_cols", None)
-            temp_table_name_base = self._get_temp_table_name(job_name)
-            temp_table_prefix = "##" if self.dialect == 'mssql' else ""
-            temp_table_name = f"{temp_table_prefix}{temp_table_name_base}"
-            
-            # Coerção de tipos para evitar erros de driver
             df_coerced = self._coerce_df_types_from_db_schema(df, table, schema, conn, job_name)
             
-            # Carga na tabela temporária
             df_coerced.to_sql(temp_table_name_base, conn, if_exists='replace', index=False, schema='tempdb' if self.dialect == 'mssql' else None)
             
             merge_mode = getattr(job_config, 'merge_mode', 'legacy')
@@ -467,14 +465,14 @@ class DataMat:
                 merge_mode=merge_mode
             )
             
-            # Drop da temp table
-            conn.execute(text(f"DROP TABLE IF EXISTS {temp_table_name};"))
-            
             return inserted, updated
-                    
+                
         except Exception as e:
             detailed_error_message = f"Falha na carga para a tabela '{table}'. Erro original: {e}"
             raise DataLoadError(detailed_error_message) from e
+            
+        finally:
+            conn.execute(text(f"DROP TABLE IF EXISTS {temp_table_name};"))
 
 
     def _append_to_db(self, df: pd.DataFrame, table_name: str, schema: Optional[str], conn=None) -> Tuple[int, int]:
