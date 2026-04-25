@@ -38,6 +38,10 @@ class MappingSpec:
     # Ex: {"id": "idModuloSistema", "descricao": "nomeModuloSistema"}
     inherit_from_parent: Dict[str, str] = field(default_factory=dict)
 
+    # Campo de data principal da tabela para DELETE por período (incremental load).
+    # Usado em conjunto com o incremental_config para limpar dados do período antes de recarregar.
+    date_col: Optional[str] = None
+
 # ===================================================================
 # MAPPINGS DEFINITIONS
 # ===================================================================
@@ -169,6 +173,7 @@ MAPPINGS = {
             "contaFinanceira.id"    : "CodContaContabil",
         },
         key_cols=["CodigoLancamentoOrigem"],
+        date_col="Data",
         validation_rules={ "CodigoLancamentoOrigem" : {"nullable": False, "unique": True}}               
     ),
 
@@ -221,6 +226,7 @@ MAPPINGS = {
             "transporte.etiqueta.nome"      : "TransporteEtiquetaNome",
         },
         key_cols=["CodigoNotaFiscal"],   
+        date_col="DataEmissao",
         validation_rules={
             "CodigoNotaFiscal"          : {"nullable": False, "unique": True},
         }               
@@ -261,6 +267,7 @@ MAPPINGS = {
                   "ImpostoIcmsSt", "ImpostoIcmsOrigem", "ImpostoIcmsModalidade", "ImpostoIcmsAliquota", "ImpostoIcmsValor" ],   
         record_path="itens",
         meta_cols=["id", "dataEmissao"],
+        date_col="DataEmissao",
         validation_rules={
             "CodNotaFiscal"          : {"nullable": False},
         }               
@@ -290,6 +297,7 @@ MAPPINGS = {
             "transporte.etiqueta.nome"      : "TransporteEtiquetaNome",
         },
         key_cols=["CodigoNotaFiscalConsumidor"],   
+        date_col="DataEmissao",
         validation_rules={
             "CodigoNotaFiscalConsumidor"          : {"nullable": False, "unique": True},
         }               
@@ -330,6 +338,7 @@ MAPPINGS = {
                   "ImpostoIcmsSt", "ImpostoIcmsOrigem", "ImpostoIcmsModalidade", "ImpostoIcmsAliquota", "ImpostoIcmsValor" ],
         record_path="itens",
         meta_cols=["id", "dataEmissao"],   
+        date_col="DataEmissao",
         validation_rules={
             "CodigoNotaFiscalConsumidor"          : {"nullable": False},
         }               
@@ -373,43 +382,6 @@ MAPPINGS = {
             "CodigoProduto"          : {"nullable": False, "unique": True},
         }               
     ),
-
-    # "map_bling_produto_tributacao": MappingSpec(
-    #     src_to_tgt={
-    #         "id"                            : "Codroduto",
-    #         "tributacao.origem"                        : "Origem",
-    #         "tributacao.nFCI"                          : "nFCI",
-    #         "tributacao.ncm"                           : "NCM",
-    #         "tributacao.cest"                          : "CEST",
-    #         "tributacao.codigoListaServicos"           : "CodigoListaServicos",
-    #         "tributacao.spedTipoItem"                  : "SpedTipoItem",
-    #         "tributacao.codigoItem"                    : "CodigoItem",
-    #         "tributacao.percentualTributos"            : "PercentualTributos",
-    #         "tributacao.valorBaseStRetencao"           : "ValorBaseStRetencao",
-    #         "tributacao.valorStRetencao"               : "ValorStRetencao",
-    #         "tributacao.valorICMSSubstituto"           : "ValorICMSSubstituto",
-    #         "tributacao.codigoExcecaoTipi"             : "CodigoExcecaoTipi",
-    #         "tributacao.classeEnquadramentoIpi"        : "ClasseEnquadramentoIpi",
-    #         "tributacao.valorIpiFixo"                  : "ValorIpiFixo",
-    #         "tributacao.codigoSeloIpi"                 : "CodigoSeloIpi",
-    #         "tributacao.valorPisFixo"                  : "ValorPisFixo",
-    #         "tributacao.valorCofinsFixo"               : "ValorCofinsFixo",
-    #         "tributacao.codigoANP"                     : "CodigoANP",
-    #         "tributacao.descricaoANP"                  : "DescricaoANP",
-    #         "tributacao.percentualGLP"                 : "PercentualGLP",
-    #         "tributacao.percentualGasNacional"         : "PercentualGasNacional",
-    #         "tributacao.percentualGasImportado"        : "PercentualImportado",
-    #         "tributacao.valorPartida"                  : "ValorPartida",
-    #         "tributacao.tipoArmamento"                 : "TipoArmamento",
-    #         "tributacao.descricaoCompletaArmamento"    : "DescricaoCompletaArmamento",
-    #         "tributacao.dadosAdicionais"               : "DadosAdicionais",
-    #         "tributacao.grupoProduto"                  : "GrupoProduto",
-    #     },
-    #     key_cols=["Codroduto"],   
-    #     validation_rules={
-    #         "Codroduto"          : {"nullable": False, "unique": True},
-    #     }               
-    # ),
 
     "map_bling_produto_grupo": MappingSpec(
         src_to_tgt={
@@ -577,60 +549,60 @@ MAPPINGS = {
     ),
 
    # =========== PEDIDO =========== #
-   "map_bling_pedido_compra": MappingSpec(
-        src_to_tgt={
-            "id"                            : "CodigoPedidoCompra",
-            "numero"                        : "Numero",
-            "data"                          : "DataPedidoCompra",
-            "dataPrevista"                  : "DataPrevista",
-            "totalProdutos"                 : "TotalProdutos",
-            "total"                         : "Total",
-            "fornecedor.id"                 : "CodContatoFornecedor",
-            "situacao.valor"                : "SituacaoValor",
-            "ordemCompra"                   : "OrdemCompra",
-            "observacoes"                   : "Observacoes",
-            "observacoesInternas"           : "ObservacoesInternas",
-            "desconto.valor"                : "DescontoValor",
-            "desconto.unidade"              : "DescontoUnidade",
-            "categoria.id"                  : "CodCategoriaFinanceira",
-            "tributacao.totalICMS"          : "TributacaoTotalICMS",
-            "tributacao.totalIPI"           : "TributacaoTotalIPI",
-            "transporte.frete"              : "TransporteFrete",
-            "transporte.transportador"      : "TransporteTransportador",
-            "transporte.fretePorConta"      : "TransporteFretePorConta",
-            "transporte.pesoBruto"          : "TransportePesoBruto",
-            "transporte.volumes"            : "TransporteVolumes",
-        },
-        key_cols=["CodigoPedidoCompra"],   
-        validation_rules={
-            "CodigoPedidoCompra"          : {"nullable": False, "unique": True},
-        }               
-    ),
+#    "map_bling_pedido_compra": MappingSpec(
+#         src_to_tgt={
+#             "id"                            : "CodigoPedidoCompra",
+#             "numero"                        : "Numero",
+#             "data"                          : "DataPedidoCompra",
+#             "dataPrevista"                  : "DataPrevista",
+#             "totalProdutos"                 : "TotalProdutos",
+#             "total"                         : "Total",
+#             "fornecedor.id"                 : "CodContatoFornecedor",
+#             "situacao.valor"                : "SituacaoValor",
+#             "ordemCompra"                   : "OrdemCompra",
+#             "observacoes"                   : "Observacoes",
+#             "observacoesInternas"           : "ObservacoesInternas",
+#             "desconto.valor"                : "DescontoValor",
+#             "desconto.unidade"              : "DescontoUnidade",
+#             "categoria.id"                  : "CodCategoriaFinanceira",
+#             "tributacao.totalICMS"          : "TributacaoTotalICMS",
+#             "tributacao.totalIPI"           : "TributacaoTotalIPI",
+#             "transporte.frete"              : "TransporteFrete",
+#             "transporte.transportador"      : "TransporteTransportador",
+#             "transporte.fretePorConta"      : "TransporteFretePorConta",
+#             "transporte.pesoBruto"          : "TransportePesoBruto",
+#             "transporte.volumes"            : "TransporteVolumes",
+#         },
+#         key_cols=["CodigoPedidoCompra"],   
+#         validation_rules={
+#             "CodigoPedidoCompra"          : {"nullable": False, "unique": True},
+#         }               
+#     ),
 
-    "map_bling_pedido_compra_item": MappingSpec(
-        src_to_tgt={
-            "id"                        : "CodigoPedidoCompra",
-            "data"                      : "DataPedidoCompra",
-            "descricao"                 : "Descricao",
-            "codigoFornecedor"          : "CodigoProdutoFornecedor",
-            "unidade"                   : "Unidade",
-            "valor"                     : "Valor",
-            "quantidade"                : "Quantidade",
-            "aliquotaIPI"               : "AliquotaIPI",
-            "descricaoDetalhada"        : "DescricaoDetalhada",
-            "notaFiscal.id"             : "CodNotaFiscal",
-            "notaFiscal.quantidade"     : "NotaFiscalQuantidade",
-            "produto.id"                : "CodProduto",
-        },
-        key_cols=["CodigoPedidoCompra", "DataPedidoCompra", "Descricao", "CodigoProdutoFornecedor", "Unidade",
-                  "Valor", "Quantidade", "AliquotaIPI", "DescricaoDetalhada", "CodNotaFiscal", "NotaFiscalQuantidade",
-                  "CodProduto"],  
-        record_path="itens",
-        meta_cols=["id", "data"], 
-        validation_rules={
-            "CodigoPedidoCompra"          : {"nullable": False},
-        }               
-    ),
+    # "map_bling_pedido_compra_item": MappingSpec(
+    #     src_to_tgt={
+    #         "id"                        : "CodigoPedidoCompra",
+    #         "data"                      : "DataPedidoCompra",
+    #         "descricao"                 : "Descricao",
+    #         "codigoFornecedor"          : "CodigoProdutoFornecedor",
+    #         "unidade"                   : "Unidade",
+    #         "valor"                     : "Valor",
+    #         "quantidade"                : "Quantidade",
+    #         "aliquotaIPI"               : "AliquotaIPI",
+    #         "descricaoDetalhada"        : "DescricaoDetalhada",
+    #         "notaFiscal.id"             : "CodNotaFiscal",
+    #         "notaFiscal.quantidade"     : "NotaFiscalQuantidade",
+    #         "produto.id"                : "CodProduto",
+    #     },
+    #     key_cols=["CodigoPedidoCompra", "DataPedidoCompra", "Descricao", "CodigoProdutoFornecedor", "Unidade",
+    #               "Valor", "Quantidade", "AliquotaIPI", "DescricaoDetalhada", "CodNotaFiscal", "NotaFiscalQuantidade",
+    #               "CodProduto"],  
+    #     record_path="itens",
+    #     meta_cols=["id", "data"], 
+    #     validation_rules={
+    #         "CodigoPedidoCompra"          : {"nullable": False},
+    #     }               
+    # ),
 
     "map_bling_pedido_venda": MappingSpec(
         src_to_tgt={
@@ -669,6 +641,7 @@ MAPPINGS = {
             "taxas.valorBase"                   : "TaxaValorBase",
         },
         key_cols=["CodigoPedidoVenda"],  
+        date_col="DataPedidoVenda",
         validation_rules={
             "CodigoPedidoVenda"          : {"nullable": False, "unique": True},
         }               
@@ -696,6 +669,7 @@ MAPPINGS = {
         record_path="itens",
         meta_cols=["id", "data"],
         meta_prefix="pedido_venda_item_", 
+        date_col="DataPedidoVenda",
         validation_rules={
             "CodigoPedidoVenda"          : {"nullable": False},
         }               

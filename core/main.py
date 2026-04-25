@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, date
 import importlib
 import logging.config
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -267,8 +266,8 @@ def run_tenant_pipeline(
             for job_spec in jobs_to_run:
                 is_full_load_mode = False
                 
-                if not hasattr(job_spec, '_original_truncate'):
-                    job_spec._original_truncate = getattr(job_spec, 'truncate', False)
+                if not hasattr(job_spec, '_original_delete_insert'):
+                    job_spec._original_delete_insert = getattr(job_spec, 'delete_insert', False)
                 if not hasattr(job_spec, '_original_incremental') and hasattr(job_spec, 'incremental_config'):
                     job_spec._original_incremental = job_spec.incremental_config.copy() if job_spec.incremental_config else None
                 if not hasattr(job_spec, '_original_param_sequence'):
@@ -288,12 +287,12 @@ def run_tenant_pipeline(
                             
                             is_full_load_mode = True
 
-                            # 1. Aplica a decisão de Truncate configurada no Job
-                            job_spec.truncate = full_config.get('truncate', False)
-                            if job_spec.truncate:
-                                log.info("   -> 🧨 Truncate ATIVADO. A tabela destino será limpa.")
+                            # 1. Aplica a decisão de Delete Insert configurada no Job
+                            job_spec.delete_insert = full_config.get('delete_insert', False)
+                            if job_spec.delete_insert:
+                                log.info("   -> 🧨 Delete Insert ATIVADO. A tabela destino será limpa.")
                             else:
-                                log.info("   -> ⚠️ Truncate DESATIVADO. Os dados serão sobrepostos/inseridos.")
+                                log.info("   -> ⚠️ Delete Insert DESATIVADO. Os dados serão sobrepostos/inseridos.")
 
                             # 2. Desativa o incremental FORÇADAMENTE na origem do Job
                             if hasattr(job_spec, 'incremental_config') and job_spec.incremental_config:
@@ -333,6 +332,9 @@ def run_tenant_pipeline(
                     # Só roda se NÃO estivermos no modo Agendado/Full Load
                     inc_config = getattr(job_spec, 'incremental_config', None)
                     
+                    # 1º PASSO: Lemos o contrato de dados PRIMEIRO
+                    mapping_spec = MAPPINGS.get(job_spec.map_id)
+                    
                     if inc_config and inc_config.get("enabled", False) and not is_full_load_mode:
                         days = inc_config.get("days_to_load", 30)
                         param_start = inc_config.get("date_param_start")
@@ -359,7 +361,16 @@ def run_tenant_pipeline(
                             # 3. Injeta Filtro Extra (Opcional)
                             if filter_field and filter_value:
                                 job_spec.params[filter_field] = filter_value
-                                
+                            
+                            # 4. Armazena info para DELETE por período (se mapping tem date_col)
+                            if mapping_spec and getattr(mapping_spec, 'date_col', None):
+                                job_spec._delete_period = {
+                                    "date_col": mapping_spec.date_col,
+                                    "start_date": start_date.strftime("%Y-%m-%d"),
+                                    "date_format": date_format,
+                                    "days": days
+                                }
+
                             log_msg_end = f" até {end_date.strftime(date_format)}" if param_end else " (sem data final)"
                             log_msg_extra = f" | Filtro: {filter_field}={filter_value}" if (filter_field and filter_value) else ""
                             
@@ -370,10 +381,7 @@ def run_tenant_pipeline(
 
                     # --- C. EXECUÇÃO ---
                     effective_limit = limit if preview or export else 0
-                    
-                    # 1º PASSO: Lemos o contrato de dados PRIMEIRO
-                    mapping_spec = MAPPINGS.get(job_spec.map_id)
-                    
+
                     # 2º PASSO: Instanciamos o Adapter já a passar o contrato
                     adapter = get_job_adapter(job_spec, limit=effective_limit, mapping_spec=mapping_spec)
                     
@@ -465,8 +473,8 @@ def run_tenant_pipeline(
                     observer.notify_failure(tenant_id, job_spec.name, job_ex)
                 
                 finally:
-                    if hasattr(job_spec, '_original_truncate'):
-                        job_spec.truncate = job_spec._original_truncate
+                    if hasattr(job_spec, '_original_delete_insert'):
+                        job_spec.delete_insert = job_spec._original_delete_insert
                     if hasattr(job_spec, '_original_incremental') and job_spec.incremental_config:
                         job_spec.incremental_config = job_spec._original_incremental
                     if hasattr(job_spec, '_original_param_sequence'):

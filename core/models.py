@@ -44,7 +44,7 @@ class Job:
         # Automatiza a Carga Full (tudo de novo) em dias específicos da semana.
         # Ex: {
         #     "weekday": 6, # 0=Seg, 6=Dom
-        #     "truncate": True,
+        #     "delete_insert": True,
         #     "years": [2025, 2026],
         #     "date_param_start": "dataEmissaoInicial",
         #     "date_param_end": "dataEmissaoFinal",
@@ -58,8 +58,8 @@ class Job:
         # "legacy": Compara linha a linha (lento, mas seguro se não houver Unique Key restrita).
         # "iodku": Usa INSERT ON DUPLICATE KEY UPDATE (muito mais rápido, exige PK/UK no MySQL).
 
-    truncate: bool = False  
-        # Se True, executa um 'TRUNCATE TABLE' limpando todo o destino antes de iniciar a carga.
+    delete_insert: bool = False  
+        # Se True, executa um DELETE total antes do INSERT (pode fazer rollback, mais seguro que TRUNCATE).
 
     # ==========================================
     # 4. ESPECÍFICOS: APIs REST (Ex: Bling)

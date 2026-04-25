@@ -49,7 +49,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True
+        delete_insert=True
     ),
 
     # ========= CONTAS ========= #
@@ -73,7 +73,7 @@ JOBS: List[Job] = [
         param_matrix={ "situacao": [1, 2, 3, 4, 5] },
         full_load_config={
             "weekday": 6, # Domingo
-            "truncate": True,
+            "delete_insert": True,
             "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataVencimentoInicial",
             "date_param_end": "dataVencimentoFinal",
@@ -104,7 +104,7 @@ JOBS: List[Job] = [
         param_matrix={ "situacoes[]": [1, 2, 3, 4, 5] },
         full_load_config={
             "weekday": 6, # Domingo
-            "truncate": True,
+            "delete_insert": True,
             "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataInicial",
             "date_param_end": "dataFinal",
@@ -142,7 +142,7 @@ JOBS: List[Job] = [
         },
         full_load_config={
             "weekday": 6, # Domingo
-            "truncate": True,
+            "delete_insert": True,
             "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataInicial",
             "date_param_end": "dataFinal",
@@ -158,7 +158,7 @@ JOBS: List[Job] = [
         table="tbSTG_BLING_DRIVE_MovimentacoesFinanceiras",
         file="tenants/LOJAJUNTOS/data/movimentacoes_financeiras.csv",
         delimiter=';',
-        truncate=True
+        delete_insert=True
     ),
 
     Job(
@@ -176,7 +176,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True
+        delete_insert=True
     ),
 
 
@@ -196,7 +196,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True
+        delete_insert=True
     ),
 
     # # ========= NOTA FISCAL ========= #
@@ -231,7 +231,7 @@ JOBS: List[Job] = [
         },
         full_load_config={
             "weekday": 6,
-            "truncate": True,
+            "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -269,7 +269,7 @@ JOBS: List[Job] = [
         },
         full_load_config={
             "weekday": 6,
-            "truncate": True,
+            "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -339,7 +339,7 @@ JOBS: List[Job] = [
         },
         full_load_config={
             "weekday": 6,
-            "truncate": True,
+            "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -377,7 +377,7 @@ JOBS: List[Job] = [
         },
         full_load_config={
             "weekday": 6,
-            "truncate": True,
+            "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
@@ -427,7 +427,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate= True,
+        delete_insert= True,
         params = { 
             "criterio" : 5, 
             # "tipo" : "T" , 
@@ -451,7 +451,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True,
+        delete_insert=True,
 
     ),
 
@@ -470,7 +470,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True,
+        delete_insert=True,
     ),
 
     # ========= CONTATO ========= #
@@ -490,7 +490,7 @@ JOBS: List[Job] = [
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
         params={ "criterio" : 1},
-        truncate=True
+        delete_insert=True
     ),
 
     Job(
@@ -508,7 +508,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True
+        delete_insert=True
     ),
 
     Job(
@@ -522,7 +522,7 @@ JOBS: List[Job] = [
         paging=PAGING,
         data_path= "data",
         requests_per_minute=180,
-        truncate=True
+        delete_insert=True
     ),
 
     # Job(
@@ -550,7 +550,7 @@ JOBS: List[Job] = [
         paging=PAGING,
         data_path= "data",
         requests_per_minute=180,
-        truncate=True
+        delete_insert=True
     ),
 
     # ========= VENDEDORES ========= #
@@ -570,7 +570,7 @@ JOBS: List[Job] = [
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
         params = { "situacaoContato" : "T"},
-        truncate=True
+        delete_insert=True
     ),
 
    # ========= PEDIDOS ========= #
@@ -597,7 +597,7 @@ JOBS: List[Job] = [
     #     },
     #     full_load_config={
     #         "weekday"           : 6,
-    #         "truncate"          : True,
+    #         "delete_insert"          : True,
     #         "years"             : [2025, 2026],
     #         "date_param_start"  : "dataInicial",
     #         "date_param_end"    : "dataFinal",
@@ -627,7 +627,7 @@ JOBS: List[Job] = [
     #     },
     #     full_load_config={
     #         "weekday"           : 6,
-    #         "truncate"          : True,
+    #         "delete_insert"          : True,
     #         "years"             : [2025, 2026],
     #         "date_param_start"  : "dataInicial",
     #         "date_param_end"    : "dataFinal",
@@ -657,7 +657,7 @@ JOBS: List[Job] = [
         },
         full_load_config={
             "weekday"           : 6,
-            "truncate"          : True,
+            "delete_insert"     : True,
             "years"             : [2025, 2026],
             "date_param_start"  : "dataInicial",
             "date_param_end"    : "dataFinal",
@@ -687,7 +687,7 @@ JOBS: List[Job] = [
         },
         full_load_config={
             "weekday"           : 6,
-            "truncate"          : True,
+            "delete_insert"     : True,
             "years"             : [2025, 2026],
             "date_param_start"  : "dataInicial",
             "date_param_end"    : "dataFinal",
@@ -707,7 +707,7 @@ JOBS: List[Job] = [
         enrich_by_id=False,
         data_path= "data",
         requests_per_minute=180,
-        truncate=True,
+        delete_insert=True,
         parent_sync={
             "endpoint": "situacoes/modulos",
             "data_path": "data",
@@ -731,7 +731,7 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
-        truncate=True
+        delete_insert=True
     ),
 
     # ========= SALDO PRODUTOS ========= #
@@ -747,6 +747,7 @@ JOBS: List[Job] = [
         enrich_by_id=False,
         data_path= "data",
         requests_per_minute=180,
+        delete_insert=True,
         parent_sync={
             "endpoint": "produtos",
             "data_path": "data",

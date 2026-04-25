@@ -16,6 +16,7 @@ O objetivo desta suíte é garantir a integridade das conexões (OAuth2), valida
 | `simulate_daily_execution.py` | Simulação de extração via API |
 | `test_alerts.py` | Teste de notificações (Telegram/Email) |
 | `test_atomic_rollback.py` | Teste de rollback transacional |
+| `test_delete.py` | **Teste de DELETE + INSERT** (delete_insert e delete_period) |
 | `test_utils.py` | Utilitários de teste |
 
 ---
@@ -44,6 +45,7 @@ python -m core.tests.run_tests <CLIENT_ID> --test <MODO>
 | `adapters` | **Testes unitários dos adapters** (usa mocks, não requer dados reais) |
 | `alerts` | Testa notificações Telegram/Email |
 | `atomic_rollback` | Testa rollback transacional |
+| `delete` | **Testa DELETE + INSERT** (delete_insert e delete_period) |
 
 ---
 
@@ -137,7 +139,8 @@ python -m pytest core/tests/test_adapters.py::TestAPISourceAdapter::test_make_re
 | `integration` | `test_integration.py` | **Testes reais contra API/Banco**:• Paginação, row_limit (corrigido), param_matrix• Retry behavior (com mock de falha)• Queries reais no banco de dados• Parent-Child sync (produtos → estoques/saldos)• Rate limiting |
 | `adapters` | `test_adapters.py` | **Testes unitários com mocks**:• Todos os adapters (70+ testes)• Não requer dados reais• Executa via pytest diretamente |
 | `alerts` | `test_alerts.py` | Validação de Notificações: Envia mensagens reais de teste (Sucesso e Falha Simulada) para o Telegram/Email configurados no .env |
-| `atomic_rollback` | `test_atomic_rollback.py` | Teste de Rollback Atômico: Valida comportamento transacional (rollback automático, truncate+rollback, continuidade e interrupção) |
+| `atomic_rollback` | `test_atomic_rollback.py` | Teste de Rollback Atômico: Valida comportamento transacional (rollback automático, delete_insert+rollback, continuidade e interrupção) |
+| `delete` | `test_delete.py` | **Teste de DELETE + INSERT**: Valida delete_insert (full load), delete_period (janela deslizante), e rollback em ambos |
 
 
 ### ⚙️ Pré-requisitos e Configuração
@@ -211,7 +214,7 @@ Nota do Desenvolvedor: Esta suíte de testes deve ser executada sempre que houve
 Este teste valida o comportamento transacional do DataMat:
 
 1. **Rollback atômico**: Quando um job falha na fase de carga (insert/update), todos os dados dessa transação são revertidos automaticamente
-2. **Truncate + Rollback**: O comando DELETE (truncate) é executado dentro da transação e revertido junto com o erro
+2. **delete_insert + Rollback**: O comando DELETE (delete_insert) é executado dentro da transação e revertido junto com o erro
 3. **Continuidade (CONTINUE_ON_ATOMIC_FAILURE=true)**: Jobs após o erro continuam executando normalmente
 4. **Interrupção (CONTINUE_ON_ATOMIC_FAILURE=false)**: Pipeline para imediatamente após o erro
 
@@ -234,7 +237,7 @@ O teste cria 5 jobs temporários no banco STG:
 | Job1 | 10 linhas normais (valores únicos) | iodku | SUCCESS → 10 linhas |
 | Job2 | 10 linhas (valores duplicados) | iodku | FAILED → Rollback → 0 linhas |
 | Job3a | Preenche tabela com dados | iodku | SUCCESS → 10 linhas |
-| Job3b | truncate + dados duplicados | iodku | FAILED → **Rollback → 10 linhas** (dados restaurados!) |
+| Job3b | delete_insert + dados duplicados | iodku | FAILED → **Rollback → 10 linhas** (dados restaurados!) |
 | Job4 | 10 linhas normais | iodku | SUCCESS (só se continue=true) |
 
 ### Dados Mock
@@ -309,3 +312,124 @@ CONTINUE_ON_ATOMIC_FAILURE=false #Para o pipeline após o primeiro erro
 - Para validar que o rollback está funcionando corretamente
 - Para verificar o comportamento de continuidade/interrupção do pipeline
 - Em ambiente de desenvolvimento antes de executar em produção
+
+
+---
+
+## Teste de DELETE + INSERT (`test_delete.py`)
+
+### O que é testado?
+
+Este teste valida a lógica de carga incremental do DataMat, seguindo as **best practices Kimball**:
+
+1. **delete_insert (Full Load)**: DELETE full + INSERT - substitui todos os dados da tabela
+2. **delete_insert + Rollback**: Erro → transação reverte, dados voltam ao original
+3. **delete_period (Incremental - Janela Deslizante)**: DELETE por período + INSERT - mantém dados históricos
+4. **delete_period + Rollback**: Erro → transação reverte, dados do período restaurados
+
+### Conceito: Janela Deslizante
+
+O `delete_period` implementa o conceito de **janela deslizante** (sliding window):
+
+- Mantém dados **históricos** (fora do período) - não touchados
+- Remove dados **dentro do período** - permite re-carregar
+- Insere **novos dados** - completa a carga incremental
+
+```
+Histórico (200d)  │ Período (90d)  │ Hoje
+     KEEP         │    DELETE      │  INSERT
+──────────────────┼────────────────┼─────────
+  dados antigos   │  dados recentes│ novos dados
+  (não tocados)   │  (recaregados) │ (adicionados)
+```
+
+### Tabelas de Teste
+
+| Tabela | Uso | Colunas |
+|--------|-----|---------|
+| `tbSTG_DELETE_Dim` | delete_insert (T1, T2) | id INT PK, valor VARCHAR(100) NOT NULL |
+| `tbSTG_DELETE_Fato` | delete_period (T3, T4) | id INT PK, DataEmissao DATE, valor VARCHAR(100) UNIQUE |
+
+### Cenários de Teste
+
+| Teste | Simula | Setup | Action | Resultado Esperado |
+|-------|--------|-------|--------|-------------------|
+| **T1** | Dimensão (delete_insert) | 3 linhas (id=1,2,3) | Carrega 2 novos (id=10,11) | DELETE remove [1,2,3], INSERT adiciona [10,11] → **2 linhas** |
+| **T2** | Dimensão + Rollback | 3 linhas (id=1,2,3) | Tenta inserir NULL | Erro → ROLLBACK → **3 linhas preservadas** |
+| **T3** | Fato (Janela Deslizante) | id=1(200d), id=2(50d) | Carrega id=3,4(hoje) | DELETE remove id=2(50d), preserva id=1(200d) → **3 linhas** |
+| **T4** | Fato + Rollback | id=1(200d), id=2(50d), id=99 | Action1: id=3,4; Action2: erro | Action1 OK, Action2 falha → ROLLBACK → **estado da Action1 preservado** |
+
+### Como Executar
+
+```bash
+# Executar via run_tests
+python -m core.tests.run_tests LOJAJUNTOS --test delete
+
+# Executar diretamente
+python -m core.tests.test_delete
+```
+
+### Detalhamento dos Testes
+
+#### T1: delete_insert NORMAL
+
+```
+Setup:    id=[1,2,3], valor=['A','B','C']  (3 linhas)
+Action:   Carrega df com id=[10,11], valor=['X','Y']
+Result:   DELETE remove [1,2,3], INSERT adiciona [10,11]
+          → 2 linhas, ids=[10,11]
+```
+
+#### T2: delete_insert + ROLLBACK
+
+```
+Setup:    id=[1,2,3]  (3 linhas)
+Action:   Tenta inserir valor NULL (viola NOT NULL constraint)
+Result:   Erro → ROLLBACK → 3 linhas originais intactas
+          → 3 linhas, ids=[1,2,3]
+```
+
+#### T3: delete_period NORMAL (Janela Deslizante)
+
+```
+Setup:    id=1 (200d atrás), id=2 (50d atrás)  (2 linhas)
+          - id=1: data=200d (FORA período de 90d)
+          - id=2: data=50d  (DENTRO período de 90d)
+Action:   Carrega id=3,4 (hoje) com período 90d
+          - DELETE: WHERE DataEmissao >= '2026-01-24'
+Result:   DELETE remove id=2 (50d está no período)
+          INSERT adiciona id=3,4
+          → 3 linhas: id=1 (200d) + id=3,4 (novos)
+```
+
+#### T4: delete_period + ROLLBACK
+
+```
+Setup:    id=1 (200d), id=2 (50d), id=99 (200d, valor_unico)
+Action 1: Carrega id=3,4 (80d) → SUCESSO
+          - DELETE remove id=2 (no período)
+          - INSERT adiciona id=3,4
+          → 4 linhas (id=1,3,4,99)
+Action 2: Tenta carregar id=5,6 com valor duplicado
+          - DELETE não remove id=3,4 (data=80d está no período)
+          - INSERT viola UNIQUE constraint
+          → Erro → ROLLBACK
+Result:   4 linhas preservadas (id=1,3,4,99)
+```
+
+### Validações em Cada Teste
+
+| Teste | Assertions Verificadas |
+|-------|------------------------|
+| T1 | ✅ count == 2, ✅ ids == [10,11], ✅ não existe id=1,2,3 |
+| T2 | ✅ count == 3, ✅ ids == [1,2,3], ✅ erro capturado |
+| T3 | ✅ count == 3, ✅ existe id=1, ✅ não existe id=2 |
+| T4 | ✅ count == 4, ✅ existe id=1,3,4,99, ✅ erro capturado |
+
+### Quando Usar Este Teste
+
+- Após alterações na lógica de carga (datamat.py)
+- Para validar que delete_insert e delete_period funcionam corretamente
+- Para verificar que rollback preserva dados em caso de erro
+- Antes de executar pipelines em produção
+- Ao adicionar novos mapeamentos com `date_col`

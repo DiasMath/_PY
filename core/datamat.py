@@ -66,7 +66,6 @@ class DataMat:
         self.strategy: DbStrategy = STRATEGY_MAP.get(self.dialect)
         if not self.strategy:
             self.log.error(f"Nenhuma estratégia de banco de dados encontrada para o dialeto '{self.dialect}'.")
-            # [MELHORIA]: Erro mais semântico
             raise ConfigurationError(f"O dialeto '{self.dialect}' não tem uma estratégia de carga implementada.")
         
         self.log.info(f"DataMat inicializado com a estratégia '{self.strategy.__class__.__name__}'.")
@@ -75,6 +74,7 @@ class DataMat:
         """Executa o ciclo de vida completo de um job de ETL: E -> T -> L."""
         job_name = job_config.name
         self.log.info(f"▶️  [{job_name}] Iniciando job...")
+
         t_start = time.perf_counter()
         
         # Extração e Transformação (fora da transação - não envolve DB)
@@ -424,14 +424,38 @@ class DataMat:
         else:
             return self._execute_load(df, job_config, mapping_spec, job_name, schema, conn)
 
+    def _to_mysql_date_format(self, py_format: str) -> str:
+        """Converte formato Python (strftime) para MySQL (DATE_FORMAT)."""
+        mapping = {
+            "%d/%m/%Y": "%d/%m/%Y",
+            "%d/%m/%Y %H:%M": "%d/%m/%Y %H:%i",
+            "%Y-%m-%d": "%Y-%m-%d",
+            "%Y-%m-%d %H:%M:%S": "%Y-%m-%d %H:%i:%S",
+            "%Y-%m-%d %H:%M": "%Y-%m-%d %H:%i",
+        }
+        return mapping.get(py_format, "%Y-%m-%d")
+
     def _execute_load(self, df: pd.DataFrame, job_config: Job, mapping_spec: Any, job_name: str, schema: str, conn: Connection) -> Tuple[int, int]:
         """Executa a carga real usando a conexão fornecida (já dentro de transação)."""
         table = job_config.table
         
-        # --- MODO TRUNCATE (FULL LOAD) - Usa DELETE que pode ser rollbackado ---
-        if getattr(job_config, 'truncate', False):
-            self.log.info(f"   -> 🧨 Modo TRUNCATE (DELETE) ativado. Limpando tabela '{schema}.{table}' antes da carga...")
+        # --- MODO DELETE INSERT (FULL LOAD) - Usa DELETE que pode ser rollbackado ---
+        if getattr(job_config, 'delete_insert', False):
+            self.log.info(f"   -> 🧨 Modo DELETE INSERT (FULL) ativado. Limpando tabela '{schema}.{table}' antes da carga...")
             conn.execute(text(f"DELETE FROM `{schema}`.`{table}`"))
+            
+            rows_inserted, _ = self._append_to_db(df, table, schema, conn)
+            return rows_inserted, 0
+
+        # --- MODO DELETE POR PERÍODO (INCREMENTAL) ---
+        delete_period = getattr(job_config, '_delete_period', None)
+        if delete_period:
+            date_col = delete_period["date_col"]
+            start_date = delete_period["start_date"]
+            date_format = delete_period.get("date_format", "%Y-%m-%d")
+            mysql_format = self._to_mysql_date_format(date_format)
+            self.log.info(f"   -> 🧹 DELETE período: STR_TO_DATE({date_col}, '{mysql_format}') >= '{start_date}' na tabela '{schema}.{table}'")
+            conn.execute(text(f"DELETE FROM `{schema}`.`{table}` WHERE STR_TO_DATE(`{date_col}`, '{mysql_format}') >= '{start_date}'"))
             
             rows_inserted, _ = self._append_to_db(df, table, schema, conn)
             return rows_inserted, 0
