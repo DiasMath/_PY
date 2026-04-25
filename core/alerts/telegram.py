@@ -12,6 +12,7 @@ log = logging.getLogger("alerts.telegram")
 TELEGRAM_API = "https://api.telegram.org"
 MAX_MESSAGE_LENGTH = 4000  # Limite seguro (O oficial é 4096)
 
+
 def _split_message(message: str) -> List[str]:
     """
     Divide a mensagem em blocos de até MAX_MESSAGE_LENGTH caracteres.
@@ -26,17 +27,15 @@ def _split_message(message: str) -> List[str]:
             parts.append(message)
             break
 
-        # Tenta achar a última quebra de linha dentro do limite seguro
         cut_point = message.rfind('\n', 0, MAX_MESSAGE_LENGTH)
-
-        # Se não tiver quebra de linha (texto maciço), corta na força bruta
         if cut_point == -1:
+            cut_point = message.rfind(' ', 0, MAX_MESSAGE_LENGTH)
+        if cut_point == -1 or cut_point == 0:
             cut_point = MAX_MESSAGE_LENGTH
 
-        # Adiciona o pedaço e avança
         parts.append(message[:cut_point])
-        message = message[cut_point:].lstrip() # Remove quebra de linha sobrando no inicio
-    
+        message = message[cut_point:].lstrip()
+
     return parts
 
 

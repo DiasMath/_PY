@@ -1,5 +1,4 @@
 from __future__ import annotations
-import traceback
 from datetime import datetime
 from typing import Dict, Any
 from .telegram import TelegramAlert
@@ -15,27 +14,17 @@ class PipelineObserver:
         self.telegram = TelegramAlert()
 
     def notify_failure(self, tenant: str, job_name: str, error: Exception, tb: str = None):
-        """Notifica uma falha crítica de pipeline via Telegram com detalhes técnicos."""
-        if not tb:
-            tb = traceback.format_exc()
-
+        """Notifica falha de pipeline via Telegram (sem traceback detalhado)."""
         timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         error_type = error.__class__.__name__
-        error_msg = str(error)
 
-        # TELEGRAM (Mensagem Completa com Traceback)
-        # Como a classe TelegramAlert fatia mensagens grandes, podemos mandar o Traceback por aqui!
         tg_msg = (
-            f"🚨 *FALHA CRÍTICA: {tenant}*\n"
+            f"🚨 *FALHA: {tenant}*\n"
             f"*Job:* `{job_name}`\n"
             f"*Erro:* `{error_type}`\n"
-            f"_{error_msg}_\n"
-            f"🕒 {timestamp}\n\n"
-            f"*Traceback Técnico:*\n"
-            f"```python\n{tb}\n```"
+            f"🕒 {timestamp}"
         )
-        
-        # Envia usando parse_mode Markdown para a formatação de código (```) funcionar
+
         self.telegram.send(tg_msg, parse_mode="Markdown")
 
     def notify_success(self, tenant: str, stats: Dict[str, Any]):
