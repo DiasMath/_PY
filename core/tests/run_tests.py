@@ -70,6 +70,22 @@ def run_test(test_name: str, client_id: str) -> bool:
         elif test_name == "integration":
             from core.tests.test_integration import run_integration_tests
             return run_integration_tests(client_id)
+        
+        elif test_name == "atomic_rollback":
+            from core.tests.test_atomic_rollback import run_atomic_rollback_test, print_result
+            print("\n--- Cenario 1: continue_on_atomic=True ---")
+            result1 = run_atomic_rollback_test(continue_on_atomic=True)
+            passed1 = print_result(result1)
+            import time
+            time.sleep(1)
+            print("\n--- Cenario 2: continue_on_atomic=False ---")
+            result2 = run_atomic_rollback_test(continue_on_atomic=False)
+            passed2 = print_result(result2)
+            return passed1 and passed2
+        
+        elif test_name == "delete":
+            from core.tests.test_delete import run_delete_tests
+            return run_delete_tests()
             
         else:
             print(f"❌ Teste desconhecido: {test_name}")
@@ -134,7 +150,7 @@ def main():
     parser.add_argument("client_id", help="ID do cliente (ex: HASHTAG, LOJAJUNTOS)")
     parser.add_argument(
         "--test", 
-        choices=["status", "complete", "simulate", "alerts", "adapters", "integration", "all"],
+        choices=["status", "complete", "simulate", "alerts", "adapters", "integration", "atomic_rollback", "delete", "all"],
         default="all",
         help="Qual teste executar (padrão: all)"
     )

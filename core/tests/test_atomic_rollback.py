@@ -160,6 +160,7 @@ class TestMappingSpec:
     src_to_tgt: Dict[str, str]
     key_cols: List[str]
     compare_cols: Optional[List[str]] = None
+    date_col: Optional[str] = None
 
 
 # Validation customizada que força erro em dados com ID=2 (para testar rollback)
@@ -200,7 +201,7 @@ ATOMIC_JOBS_SPECS = [
         "map_id": "map_atomic_job1",
         "table": "tbSTG_ATOMIC_Job1",
         "file_num": 1,
-        "truncate": True,
+        "delete_insert": True,
         "merge_mode": "iodku"
     },
     # Job 2: ERRO - dados duplicados (vai falhar com iodku)
@@ -209,7 +210,7 @@ ATOMIC_JOBS_SPECS = [
         "map_id": "map_atomic_job2",
         "table": "tbSTG_ATOMIC_Job2",
         "file_num": 2,
-        "truncate": False,
+        "delete_insert": False,
         "merge_mode": "iodku"  # Vai falhar com ID/valor duplicado
     },
     # Job 3a: Preenche tabela 3 com dados (para testar rollback restaurando)
@@ -218,7 +219,7 @@ ATOMIC_JOBS_SPECS = [
         "map_id": "map_atomic_job3",
         "table": "tbSTG_ATOMIC_Job3",
         "file_num": 1,  # Arquivo OK - insere dados (10 linhas)
-        "truncate": True,
+        "delete_insert": True,
         "merge_mode": "iodku"
     },
     # Job 3b: Truncate + ERRO - testa rollback restaurando dados do Job 3a
@@ -228,7 +229,7 @@ ATOMIC_JOBS_SPECS = [
         "map_id": "map_atomic_job3",
         "table": "tbSTG_ATOMIC_Job3",  # MESMA tabela que Job 3a!
         "file_num": 3,  # Arquivo com ERRO (dados duplicados)
-        "truncate": True,
+        "delete_insert": True,
         "merge_mode": "iodku"
     },
     # Job 4: OK - dados normais
@@ -237,7 +238,7 @@ ATOMIC_JOBS_SPECS = [
         "map_id": "map_atomic_job4",
         "table": "tbSTG_ATOMIC_Job4",
         "file_num": 4,
-        "truncate": True,
+        "delete_insert": True,
         "merge_mode": "iodku"
     },
 ]
@@ -256,7 +257,7 @@ def get_atomic_jobs():
             table=spec["table"],
             file=file_path,
             delimiter=';',
-            truncate=spec["truncate"],
+            delete_insert=spec["delete_insert"],
             merge_mode=spec["merge_mode"]
         )
         jobs.append(job)
