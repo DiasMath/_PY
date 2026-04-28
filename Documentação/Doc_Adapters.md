@@ -201,6 +201,7 @@ Use o adapter de banco de dados quando precisar:
 # jobs.py - Carga via SQL
 Job(
     name="Migração Vendas",
+    map_id="map_migracao_vendas",
     type="db",
     db_name="DB_STG_NAME",
     table="tbSTG_Vendas",
@@ -243,6 +244,7 @@ Use o adapter de Sheets quando os dados estiverem em:
 
 O adapter usa **Service Account** do Google:
 1. Compartilhar a planilha com o email da service account da Datamat
+    - `datamat@datamat-60194.iam.gserviceaccount.com`
 
 ### 5.4 Exemplo em Jobs
 
@@ -250,20 +252,21 @@ O adapter usa **Service Account** do Google:
 # jobs.py - Carga de Google Sheets
 Job(
     name="Planilha Financeiro",
+    map_id="map_file_financeiro",
     type="google_sheets",
     db_name="DB_STG_NAME",
     table="tbSTG_Financeiro",
     spreadsheet_id="1abc123DEF456ghi789...",
     sheet_range="Dados!A:Z",
     auth={
-        "credentials_path": ".secrets/sheets-creds.json"
+        "credentials_path": ".secrets/google_credentials.json"
     }
 )
 ```
 
 ### 5.5 Nota Importante
 
-- O adapter **não baixa** o arquivo fisicamente
+- O adapter baixa o arquivo se usar o parâmetro `destination_path` 
 - Acessa a API diretamente
 - Mais rápido para dados que mudam com frequência
 
@@ -293,6 +296,7 @@ Use o adapter de Drive quando:
 # jobs.py - Baixar arquivo do Drive
 Job(
     name="Arquivo Drive",
+    map_id="map_file_drive",
     type="google_drive",
     db_name="DB_STG_NAME",
     table="tbSTG_Arquivo",

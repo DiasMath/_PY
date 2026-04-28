@@ -741,4 +741,14 @@ MAPPINGS = {
         key_cols=["CodProduto"], #, "CodDeposito"], 
         validation_rules={ "CodProduto" : {"nullable": False} }               
     ),
+
+    # =========== Planilha Metas Vendedor =========== #
+    "map_file_metas_vendedor": MappingSpec(
+        src_to_tgt={
+            "Data"      : "Data",
+            "Vendedor"  : "Vendedor",
+            "Meta"      : "Meta",
+        },
+        key_cols=["Data","Vendedor","Meta"]   
+    ),
 }

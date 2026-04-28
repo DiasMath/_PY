@@ -26,6 +26,11 @@ PAGING: Dict[str, Any] = {
     "size": 100,
 }
 
+GOOGLE_AUTH_CONFIG: Dict[str, Any] = {
+    "kind": "service_account",
+    "credentials_path": ".secrets/google_credentials.json",
+    }
+
 # ====================================================================
 #  LISTA DE JOBS DE EXTRAÇÃO
 # ====================================================================
@@ -756,6 +761,21 @@ JOBS: List[Job] = [
             "inject_as": "param",
             "param_name": "idsProdutos[]"
         },
+    ),
+
+    # ========= PLANILHA METAS VENDEDOR ========= #
+    Job(
+        name="Carga DW File Metas Vendedor",
+        map_id="map_file_metas_vendedor",
+        type="google_sheets",
+        db_name="DB_DW_NAME",
+        table="tbDimMetaVendedor",
+        spreadsheet_id="10S0muCCsUSJ9t_J9WFf6JhSHtx9uMGgvRY7hl5KyUCw",
+        sheet_range="MetaVendedor!A:D",
+        destination_path="tenants/LOJAJUNTOS/data/metas_vendedor.csv",
+        auth=GOOGLE_AUTH_CONFIG,
+        delimiter=';',
+        delete_insert=True
     ),
 
 ]

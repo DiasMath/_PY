@@ -465,7 +465,7 @@ def run_tenant_pipeline(
                         log.warning(f"🔄 [{job_spec.name}] Pulando para o próximo job...")
                 
                 except Exception as job_ex:
-                    log.error(f"❌ [{job_spec.name}] Erro inesperado no job: {job_ex}")
+                    log.error(f"❌ [{job_spec.name}] Erro inesperado no job: {job_ex}", exc_info=True)
                     failed_jobs.append({
                         "job": job_spec.name,
                         "error": str(job_ex)

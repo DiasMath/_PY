@@ -31,8 +31,8 @@ class GoogleSheetsAdapter(SourceAdapter):
     def extract_raw(self) -> pd.DataFrame:
         """
         Método exigido pelo datamat.py.
-        Se destination_path for fornecido, baixa o arquivo.
-        Caso contrário, acessa diretamente via API.
+        Se destination_path for fornecido, salva arquivo local.
+        Caso contrário, retorna dados na memória.
         """
         try:
             if self.destination_path:
@@ -63,23 +63,23 @@ class GoogleSheetsAdapter(SourceAdapter):
         return df
 
     def _extract_with_download(self) -> pd.DataFrame:
-        """Exporta a planilha como arquivo e lê localmente."""
-        print(f"Baixando planilha do Sheets para {self.destination_path}...")
+        """Exporta a planilha como arquivo local via Sheets API."""
+        destination_path = self.destination_path
+        print(f"Baixando planilha do Sheets para {destination_path}...")
         
-        adapter_utils.export_spreadsheet_to_file(
-            service=self.service,
-            spreadsheet_id=self.spreadsheet_id,
-            destination_path=self.destination_path,
-            mime_type='text/csv'
-        )
+        df = self._extract_direct()
+        
+        adapter_utils.ensure_directory(destination_path)
+        df.to_csv(destination_path, index=False, encoding='utf-8')
+        print(f"[{self.spreadsheet_id}] Dados salvos em {destination_path}")
         
         delimiter = ';'  
         sheet = None
-        if self.destination_path.endswith('.xlsx') or self.destination_path.endswith('.xls'):
+        if destination_path.endswith('.xlsx') or destination_path.endswith('.xls'):
             sheet = self._get_sheet_name_from_range()
         
         return FileSourceAdapter(
-            path=self.destination_path,
+            path=destination_path,
             delimiter=delimiter,
             sheet=sheet
         ).extract_raw()

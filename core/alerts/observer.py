@@ -18,10 +18,17 @@ class PipelineObserver:
         timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         error_type = error.__class__.__name__
 
+        if error.__cause__:
+            short_msg = str(error.__cause__)[:50]
+        elif str(error):
+            short_msg = str(error)[:50]
+        else:
+            short_msg = error_type
+
         tg_msg = (
             f"🚨 *FALHA: {tenant}*\n"
             f"*Job:* `{job_name}`\n"
-            f"*Erro:* `{error_type}`\n"
+            f"*Erro:* `{error_type}` - {short_msg}\n"
             f"🕒 {timestamp}"
         )
 

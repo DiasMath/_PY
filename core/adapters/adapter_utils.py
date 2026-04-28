@@ -35,6 +35,20 @@ def build_google_service(credentials, api_name: str, api_version: str):
         raise DataExtractionError(f"Erro ao criar serviço {api_name} v{api_version}: {str(e)}")
 
 
+def build_google_services(credentials):
+    """
+    Cria serviços Google Sheets + Drive com as mesmas credenciais.
+    Retorna dict com 'sheets' (v4) e 'drive' (v3) services.
+    """
+    try:
+        return {
+            'sheets': build('sheets', 'v4', credentials=credentials, cache_discovery=False),
+            'drive': build('drive', 'v3', credentials=credentials, cache_discovery=False)
+        }
+    except Exception as e:
+        raise DataExtractionError(f"Erro ao criar serviços Google: {str(e)}")
+
+
 def ensure_directory(file_path: str):
     """
     Cria o diretório do arquivo se não existir.
