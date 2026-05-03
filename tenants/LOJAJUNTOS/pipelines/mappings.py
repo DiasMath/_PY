@@ -136,24 +136,6 @@ MAPPINGS = {
         }               
     ),
 
-    "temp_map_bling_drive_contas_pagar_e_receber": MappingSpec(
-            src_to_tgt={
-                "Id"                    : "CodigoMovimentacaoFinanceiraOrigem",
-                "Data"                  : "DataCompetencia",
-                "Cliente/Fornecedor"    : "NomeContato",
-                "CPF/CNPJ"              : "CPF/CNPJ",
-                "Categoria"             : "Categoria",
-                "Histórico"             : "Historico",
-                "Tipo"                  : "Tipo",
-                "Valor"                 : "Valor",
-                "Banco"                 : "Banco",
-                "Período"               : "PeriodoExtracao",
-            },
-            key_cols=["CodigoMovimentacaoFinanceiraOrigem"],
-            validation_rules={ "CodigoMovimentacaoFinanceiraOrigem" : {"nullable": False, "unique": True}}               
-        ),
-
-
     "map_bling_caixas_bancos": MappingSpec(
         src_to_tgt={
             "id"                    : "CodigoLancamentoOrigem",
@@ -747,8 +729,8 @@ MAPPINGS = {
         src_to_tgt={
             "Data"      : "Data",
             "Vendedor"  : "Vendedor",
-            "Meta"      : "Meta",
+            "Meta"      : "Valor",
         },
-        key_cols=["Data","Vendedor","Meta"]   
+        key_cols=["Data","Vendedor","Valor"]   
     ),
 }

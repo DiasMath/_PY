@@ -170,7 +170,8 @@ def get_job_adapter(job_spec: Any, limit: int = 0, mapping_spec: Any = None) -> 
             credentials_path=getattr(job_spec, 'auth', {}).get('credentials_path'),
             spreadsheet_id=getattr(job_spec, 'spreadsheet_id', None),
             sheet_range=getattr(job_spec, 'sheet_range', None),
-            destination_path=getattr(job_spec, 'destination_path', None)
+            destination_path=getattr(job_spec, 'destination_path', None),
+            delimiter=getattr(job_spec, 'delimiter', ',')
         )
         
     elif job_spec.type == "google_drive":

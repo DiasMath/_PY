@@ -454,8 +454,9 @@ class DataMat:
             start_date = delete_period["start_date"]
             date_format = delete_period.get("date_format", "%Y-%m-%d")
             mysql_format = self._to_mysql_date_format(date_format)
-            self.log.info(f"   -> 🧹 DELETE período: STR_TO_DATE({date_col}, '{mysql_format}') >= '{start_date}' na tabela '{schema}.{table}'")
-            conn.execute(text(f"DELETE FROM `{schema}`.`{table}` WHERE STR_TO_DATE(`{date_col}`, '{mysql_format}') >= '{start_date}'"))
+            date_col_sql = f"LEFT(`{date_col}`, 10)"
+            self.log.info(f"   -> 🧹 DELETE período: STR_TO_DATE({date_col_sql}, '{mysql_format}') >= '{start_date}' na tabela '{schema}.{table}'")
+            conn.execute(text(f"DELETE FROM `{schema}`.`{table}` WHERE STR_TO_DATE({date_col_sql}, '{mysql_format}') >= '{start_date}'"))
             
             rows_inserted, _ = self._append_to_db(df, table, schema, conn)
             return rows_inserted, 0

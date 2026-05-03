@@ -17,11 +17,12 @@ class GoogleSheetsAdapter(SourceAdapter):
     """
 
     def __init__(self, credentials_path: str, spreadsheet_id: str, sheet_range: str,
-                 destination_path: str = None):
+                 destination_path: str = None, delimiter: str = ','):
         self.credentials_path = credentials_path
         self.spreadsheet_id = spreadsheet_id
         self.sheet_range = sheet_range
         self.destination_path = destination_path
+        self.delimiter = delimiter
         self.service = self._authenticate()
 
     def _authenticate(self):
@@ -70,10 +71,10 @@ class GoogleSheetsAdapter(SourceAdapter):
         df = self._extract_direct()
         
         adapter_utils.ensure_directory(destination_path)
-        df.to_csv(destination_path, index=False, encoding='utf-8')
+        df.to_csv(destination_path, index=False, encoding='utf-8', sep=self.delimiter)
         print(f"[{self.spreadsheet_id}] Dados salvos em {destination_path}")
         
-        delimiter = ';'  
+        delimiter = self.delimiter  
         sheet = None
         if destination_path.endswith('.xlsx') or destination_path.endswith('.xls'):
             sheet = self._get_sheet_name_from_range()

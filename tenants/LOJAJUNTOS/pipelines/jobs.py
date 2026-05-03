@@ -156,17 +156,6 @@ JOBS: List[Job] = [
     ),
 
     Job(
-        name="Carga Temporaria STG Bling File Contas Pagar e Receber",
-        map_id="temp_map_bling_drive_contas_pagar_e_receber",
-        type="file",
-        db_name="DB_STG_NAME",
-        table="tbSTG_BLING_DRIVE_MovimentacoesFinanceiras",
-        file="tenants/LOJAJUNTOS/data/movimentacoes_financeiras.csv",
-        delimiter=';',
-        delete_insert=True
-    ),
-
-    Job(
         name="Carga STG Bling Contas Contabeis",
         map_id="map_bling_contas_contabeis",
         type="api",
@@ -765,16 +754,15 @@ JOBS: List[Job] = [
 
     # ========= PLANILHA METAS VENDEDOR ========= #
     Job(
-        name="Carga DW File Metas Vendedor",
+        name="Carga STG File Metas Vendedor",
         map_id="map_file_metas_vendedor",
         type="google_sheets",
-        db_name="DB_DW_NAME",
-        table="tbDimMetaVendedor",
+        db_name="DB_STG_NAME",
+        table="tbSTG_FILE_MetaVendedor",
         spreadsheet_id="10S0muCCsUSJ9t_J9WFf6JhSHtx9uMGgvRY7hl5KyUCw",
         sheet_range="MetaVendedor!A:D",
         destination_path="tenants/LOJAJUNTOS/data/metas_vendedor.csv",
         auth=GOOGLE_AUTH_CONFIG,
-        delimiter=';',
         delete_insert=True
     ),
 
