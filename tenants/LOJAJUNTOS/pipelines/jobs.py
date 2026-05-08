@@ -143,7 +143,7 @@ JOBS: List[Job] = [
             "date_param_start": "dataInicial",
             "date_param_end": "dataFinal",
             "date_format": "dd/mm/yyyy",
-            "days_to_load": 90
+            "days_to_load": 30
         },
         full_load_config={
             "weekday": 6, # Domingo
@@ -221,7 +221,7 @@ JOBS: List[Job] = [
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 90
+            "days_to_load": 30
         },
         full_load_config={
             "weekday": 6,
@@ -259,7 +259,7 @@ JOBS: List[Job] = [
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 90
+            "days_to_load": 30
         },
         full_load_config={
             "weekday": 6,
@@ -329,7 +329,7 @@ JOBS: List[Job] = [
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 90
+            "days_to_load": 30
         },
         full_load_config={
             "weekday": 6,
@@ -367,7 +367,7 @@ JOBS: List[Job] = [
             "enabled": True,
             "date_param_start": "dataEmissaoInicial",
             "date_param_end": "dataEmissaoFinal",
-            "days_to_load": 90
+            "days_to_load": 30
         },
         full_load_config={
             "weekday": 6,
@@ -643,11 +643,12 @@ JOBS: List[Job] = [
         detail_data_path="data",
         requests_per_minute=180,
         enrichment_requests_per_minute=150,
+        merge_mode="iodku",
         incremental_config={
             "enabled"           : True,
             "date_param_start"  : "dataInicial",
             "date_param_end"    : "dataFinal",
-            "days_to_load"      : 90
+            "days_to_load"      : 30
         },
         full_load_config={
             "weekday"           : 6,
@@ -677,7 +678,7 @@ JOBS: List[Job] = [
             "enabled"           : True,
             "date_param_start"  : "dataInicial",
             "date_param_end"    : "dataFinal",
-            "days_to_load"      : 90
+            "days_to_load"      : 30
         },
         full_load_config={
             "weekday"           : 6,

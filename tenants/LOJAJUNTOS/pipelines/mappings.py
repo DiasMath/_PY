@@ -647,13 +647,14 @@ MAPPINGS = {
             "comissao.aliquota"         : "ComissaoAliquota",
             "comissao.valor"            : "ComissaoValor",
         },
-        key_cols=["CodigoPedidoVenda", "CodigoPedidoVendaItem"],
+        key_cols=["CodigoPedidoVendaItem"],
         record_path="itens",
         meta_cols=["id", "data"],
         meta_prefix="pedido_venda_item_", 
         date_col="DataPedidoVenda",
         validation_rules={
             "CodigoPedidoVenda"          : {"nullable": False},
+            "CodigoPedidoVendaItem"      : {"unique": True},
         }               
     ),
 

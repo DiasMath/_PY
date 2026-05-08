@@ -450,6 +450,14 @@ class DataMat:
         # --- MODO DELETE POR PERÍODO (INCREMENTAL) ---
         delete_period = getattr(job_config, '_delete_period', None)
         if delete_period:
+            keys = self._get_effective_keys(job_config, mapping_spec)
+            if keys:
+                initial_rows = len(df)
+                df = df.drop_duplicates(subset=keys)
+                removed = initial_rows - len(df)
+                if removed > 0:
+                    self.log.info(f"   -> 🧹 Removidas {removed} duplicatas no DataFrame (keys: {keys})")
+
             date_col = delete_period["date_col"]
             start_date = delete_period["start_date"]
             date_format = delete_period.get("date_format", "%Y-%m-%d")
@@ -458,8 +466,8 @@ class DataMat:
             self.log.info(f"   -> 🧹 DELETE período: STR_TO_DATE({date_col_sql}, '{mysql_format}') >= '{start_date}' na tabela '{schema}.{table}'")
             conn.execute(text(f"DELETE FROM `{schema}`.`{table}` WHERE STR_TO_DATE({date_col_sql}, '{mysql_format}') >= '{start_date}'"))
             
-            rows_inserted, _ = self._append_to_db(df, table, schema, conn)
-            return rows_inserted, 0
+            # NÃO faz append aqui - segue para a lógica de MERGE (IODKU) abaixo
+            # Isso permite upsert: INSERT novos + UPDATE existentes (trata duplicatas)
 
         keys = self._get_effective_keys(job_config, mapping_spec)
         
