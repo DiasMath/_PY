@@ -281,19 +281,22 @@ class DataMat:
         """
         Normaliza os dados brutos.
         Suporta record_path aninhados (ex: 'data.items') via verificação recursiva.
+        Suporta injeção de índice sequencial (line_number_column) para arrays sem ID único.
         """
         self.log.info(f"[{job_name}] Normalizando dados...")
         record_path = getattr(mapping_spec, 'record_path', None)
-        
+
         if record_path:
             meta_cols_config = getattr(mapping_spec, 'meta_cols', [])
             meta_prefix_config = getattr(mapping_spec, 'meta_prefix', None)
+            line_number_col = getattr(mapping_spec, 'line_number_column', None)
+            line_number_start = getattr(mapping_spec, 'line_number_start', 1)
 
             processed_meta = [
-                col.split('.') if '.' in col else col 
+                col.split('.') if '.' in col else col
                 for col in meta_cols_config
             ]
-            
+
             # Helper recursivo para verificar existência de caminho
             def has_nested_path(d, path_str):
                 keys = path_str.split('.')
@@ -308,18 +311,54 @@ class DataMat:
                 except Exception:
                     return False
 
-            # Filtra registros válidos
-            data_with_records = [
-                record for record in raw_data 
-                if isinstance(record, dict) and has_nested_path(record, record_path)
-            ]
+            # Helper recursivo para obter o array aninhado
+            def get_nested_array(d, path_str):
+                keys = path_str.split('.')
+                curr = d
+                try:
+                    for k in keys:
+                        if isinstance(curr, dict) and k in curr:
+                            curr = curr[k]
+                        else:
+                            return None
+                    return curr if isinstance(curr, list) else None
+                except Exception:
+                    return None
+
+            # ========================================================================
+            # LÓGICA DE INJEÇÃO DE ÍNDICE SEQUENCIAL (LINE NUMBER)
+            # ========================================================================
+            # Quando line_number_column está ativado, adicionamos um índice sequencial
+            # a cada item do array. Isso cria uma chave única para itens sem ID próprio.
+            # ========================================================================
+            if line_number_col:
+                self.log.info(f"[{job_name}] 🔢 line_number_column ativado: '{line_number_col}' (início: {line_number_start})")
+                processed_data = []
+                for record in raw_data:
+                    if not isinstance(record, dict):
+                        continue
+                    array_items = get_nested_array(record, record_path)
+                    if array_items and isinstance(array_items, list):
+                        for idx, item in enumerate(array_items):
+                            if isinstance(item, dict):
+                                item[line_number_col] = line_number_start + idx
+                        processed_data.append(record)
+                    else:
+                        processed_data.append(record)
+                data_with_records = processed_data
+            else:
+                # Filtra registros válidos (sem line_number_column)
+                data_with_records = [
+                    record for record in raw_data
+                    if isinstance(record, dict) and has_nested_path(record, record_path)
+                ]
 
             if not data_with_records:
                 self.log.warning(f"[{job_name}] Nenhum registro encontrado com o record_path '{record_path}'. Retornando DataFrame vazio.")
                 return pd.DataFrame()
 
             self.log.info(f"[{job_name}] Encontrados {len(data_with_records)}/{len(raw_data)} registros com o record_path '{record_path}'. Aplicando normalização...")
-            
+
             # Prepara argumento para json_normalize
             path_arg = record_path.split('.') if '.' in record_path else record_path
 
@@ -328,30 +367,43 @@ class DataMat:
                 record_path=path_arg,
                 meta=processed_meta,
                 meta_prefix=meta_prefix_config,
-                errors='ignore' 
+                errors='ignore'
             )
         else:
             return pd.json_normalize(raw_data)
 
     def _prepare_and_map(self, df: pd.DataFrame, job_config: Job, mapping_spec: Any, job_name: str) -> pd.DataFrame:
-        if df.empty: 
+        if df.empty:
             return df
         self.log.info(f"🔧 [{job_name}] Preparando e mapeando dataframe...")
         if not mapping_spec:
-            # Erro de configuração se o mapeamento for exigido mas não fornecido
             raise ConfigurationError(f"map_id '{getattr(job_config, 'map_id', 'N/A')}' não foi encontrado no mappings.py")
-        
+
         w = df.copy()
         expected_src_cols = list(mapping_spec.src_to_tgt.keys())
-        
+
+        # ========================================================================
+        # PRESERVAÇÃO DE COLUNAS COMPUTADAS (LINE NUMBER)
+        # ========================================================================
+        # O line_number_column (ex: ItemLinha) é injetado durante a normalização
+        # e NÃO faz parte do src_to_tgt. Devemos preservá-lo no DataFrame final.
+        # ========================================================================
+        line_number_col = getattr(mapping_spec, 'line_number_column', None)
+        extra_cols = []
+        if line_number_col and line_number_col in w.columns:
+            extra_cols = [line_number_col]
+            self.log.debug(f"[{job_name}] Preservando coluna computada: '{line_number_col}'")
+
         for col in expected_src_cols:
             if col not in w.columns:
                 self.log.warning(f"[{job_name}] Coluna de origem '{col}' não encontrada. Adicionando com valores nulos.")
                 w[col] = None
 
-        w = w[expected_src_cols]
+        # Inclui as colunas extras (line_number_column) na seleção
+        cols_to_select = expected_src_cols + extra_cols
+        w = w[cols_to_select]
         w = w.rename(columns=mapping_spec.src_to_tgt)
-        
+
         # Limpeza vetorial (.str) para performance
         for c in w.select_dtypes(include=['object', 'string']).columns:
             w[c] = w[c].astype(str).str.strip().replace({'nan': None, 'None': None, '<NA>': None})
@@ -465,12 +517,40 @@ class DataMat:
             date_col_sql = f"LEFT(`{date_col}`, 10)"
             self.log.info(f"   -> 🧹 DELETE período: STR_TO_DATE({date_col_sql}, '{mysql_format}') >= '{start_date}' na tabela '{schema}.{table}'")
             conn.execute(text(f"DELETE FROM `{schema}`.`{table}` WHERE STR_TO_DATE({date_col_sql}, '{mysql_format}') >= '{start_date}'"))
-            
+
             # NÃO faz append aqui - segue para a lógica de MERGE (IODKU) abaixo
             # Isso permite upsert: INSERT novos + UPDATE existentes (trata duplicatas)
 
+        # ========================================================================
+        # MODO DELETE POR IDs PAIS (PARA ARRAYS FILHOS COM LINE NUMBER)
+        # ========================================================================
+        # Quando line_number_parent_col está configurado, significa que estamos
+        # carregando um array filho (ex: itens de pedido). Para evitar "fantasmas",
+        # fazemos DELETE pelos IDs Pais presentes na extração atual.
+        # ========================================================================
+        line_number_parent_col = getattr(mapping_spec, 'line_number_parent_col', None)
+        if line_number_parent_col and line_number_parent_col in df.columns:
+            # Extrai IDs únicos dos registros atuais
+            parent_ids = df[line_number_parent_col].dropna().unique().tolist()
+            if parent_ids:
+                # Converte IDs para string e remove None/NaN
+                parent_ids_str = [str(pid) for pid in parent_ids if pid is not None and str(pid) not in ('None', 'nan', '')]
+                if parent_ids_str:
+                    # Limita o número de IDs para evitar SQL muito longo (batch de 1000)
+                    if len(parent_ids_str) > 1000:
+                        self.log.warning(f"   -> ⚠️  {len(parent_ids_str)} IDs pais detectados. Fazendo DELETE em lotes de 1000.")
+                        batches = [parent_ids_str[i:i+1000] for i in range(0, len(parent_ids_str), 1000)]
+                        for batch in batches:
+                            ids_in_clause = ", ".join([f"'{pid}'" for pid in batch])
+                            conn.execute(text(f"DELETE FROM `{schema}`.`{table}` WHERE `{line_number_parent_col}` IN ({ids_in_clause});"))
+                    else:
+                        ids_in_clause = ", ".join([f"'{pid}'" for pid in parent_ids_str])
+                        self.log.info(f"   -> 🧹 DELETE por IDs Pais ({line_number_parent_col}): {len(parent_ids_str)} IDs únicos")
+                        conn.execute(text(f"DELETE FROM `{schema}`.`{table}` WHERE `{line_number_parent_col}` IN ({ids_in_clause});"))
+        # ========================================================================
+
         keys = self._get_effective_keys(job_config, mapping_spec)
-        
+
         if not keys:
             return self._append_to_db(df, table, schema, conn)
         
@@ -567,8 +647,21 @@ class DataMat:
             return df
         
     def _get_effective_keys(self, job_config: Job, mapping_spec: Any) -> List[str]:
+        """
+        Retorna a lista de colunas que formam a chave de negócio.
+        Quando line_number_column está configurado no mapeamento,
+        automaticamente inclui essa coluna na lista de chaves.
+        """
         keys = getattr(mapping_spec, "key_cols", [])
-        return [keys] if isinstance(keys, str) else keys
+        if isinstance(keys, str):
+            keys = [keys]
+
+        line_number_col = getattr(mapping_spec, "line_number_column", None)
+        if line_number_col and line_number_col not in keys:
+            keys = list(keys) + [line_number_col]
+            self.log.debug(f"[{job_config.name}] line_number_column '{line_number_col}' adicionado à chave: {keys}")
+
+        return keys
     
     def _save_df_to_excel(self, df: pd.DataFrame, tenant_id: str, job_name: str, root_dir: Path) -> None:
         try:

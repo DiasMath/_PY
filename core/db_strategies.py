@@ -201,32 +201,32 @@ class MySQLStrategy(DbStrategy):
     # --- MÉTODOS AUXILIARES LEGADOS (MANTIDOS COM AJUSTE DE SEGURANÇA) ---
     def _build_mysql_update_statement(self, table: str, temp_table: str, keys: List[str], all_cols: List[str], compare_cols: Optional[List[str]], schema: Optional[str]) -> str:
         target = f"`{schema}`.`{table}`" if schema else f"`{table}`"
-        
-        # JORGE: O operador <=> (spaceship) é crucial aqui. Ele compara NULLs corretamente (NULL <=> NULL é True).
+
+        # O operador <=> (spaceship) é crucial aqui. Ele compara NULLs corretamente (NULL <=> NULL é True).
         # Sem isso, chaves nulas duplicam registros infinitamente.
-        join = " AND ".join([f"dw.`{k}` <=> tmp.`{k}`" for k in keys])
-        
+        join = " AND ".join([f"stg.`{k}` <=> temp.`{k}`" for k in keys])
+
         cols_to_compare = compare_cols if compare_cols is not None else [c for c in all_cols if c not in keys]
         if not cols_to_compare:
             return "SELECT 0; -- Nada a atualizar"
-            
-        update_set = ", ".join([f"dw.`{c}` = tmp.`{c}`" for c in cols_to_compare])
-        where_diff = " OR ".join([f"NOT (dw.`{c}` <=> tmp.`{c}`)" for c in cols_to_compare])
-        
-        return f"UPDATE {target} dw JOIN `{temp_table}` tmp ON {join} SET {update_set} WHERE {where_diff};"
+
+        update_set = ", ".join([f"stg.`{c}` = temp.`{c}`" for c in cols_to_compare])
+        where_diff = " OR ".join([f"NOT (stg.`{c}` <=> temp.`{c}`)" for c in cols_to_compare])
+
+        return f"UPDATE {target} stg JOIN `{temp_table}` temp ON {join} SET {update_set} WHERE {where_diff};"
 
     def _build_mysql_insert_statement(self, table: str, temp_table: str, keys: List[str], all_cols: List[str], schema: Optional[str]) -> str:
         target = f"`{schema}`.`{table}`" if schema else f"`{table}`"
-        
-        # JORGE: Mesmo no insert, usamos <=> para garantir que o LEFT JOIN encontre o registro se ele existir (mesmo com chave nula)
-        join = " AND ".join([f"dw.`{k}` <=> tmp.`{k}`" for k in keys])
-        
-        cols_to_select = ", ".join([f"tmp.`{c}`" for c in all_cols])
+
+        # Mesmo no insert, usamos <=> para garantir que o LEFT JOIN encontre o registro se ele existir (mesmo com chave nula)
+        join = " AND ".join([f"stg.`{k}` <=> temp.`{k}`" for k in keys])
+
+        cols_to_select = ", ".join([f"temp.`{c}`" for c in all_cols])
         cols_to_insert = ", ".join([f"`{c}`" for c in all_cols])
-        
+
         return f"""
             INSERT INTO {target} ({cols_to_insert})
-            SELECT {cols_to_select} FROM `{temp_table}` tmp
-            LEFT JOIN {target} dw ON {join}
-            WHERE dw.`{keys[0]}` IS NULL;
+            SELECT {cols_to_select} FROM `{temp_table}` temp
+            LEFT JOIN {target} stg ON {join}
+            WHERE stg.`{keys[0]}` IS NULL;
         """

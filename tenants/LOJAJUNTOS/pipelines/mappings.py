@@ -42,6 +42,21 @@ class MappingSpec:
     # Usado em conjunto com o incremental_config para limpar dados do período antes de recarregar.
     date_col: Optional[str] = None
 
+    # ========================================================================
+    # PARÂMETROS DE ÍNDICE SEQUENCIAL (LINE NUMBER)
+    # ========================================================================
+    # Ativa a geração automática de um índice sequencial para cada item em arrays aninhados.
+    # Útil quando o endpoint retorna arrays (ex: itens, parcelas) sem ID único no nível do item.
+    # A chave composta final será: key_cols + [line_number_column]
+    #
+    # line_number_column: Nome da coluna a ser criada no DataFrame (ex: "ItemLinha")
+    # line_number_start: Valor inicial do contador (padrão: 1)
+    # line_number_parent_col: Nome da coluna que contém o ID do documento pai (para DELETE por parent)
+    # ========================================================================
+    line_number_column: Optional[str] = None
+    line_number_start: int = 1
+    line_number_parent_col: Optional[str] = None
+
 # ===================================================================
 # MAPPINGS DEFINITIONS
 # ===================================================================
@@ -250,6 +265,8 @@ MAPPINGS = {
         record_path="itens",
         meta_cols=["id", "dataEmissao"],
         date_col="DataEmissao",
+        # line_number_column="ItemLinha",
+        # line_number_parent_col="CodNotaFiscal",
         validation_rules={
             "CodNotaFiscal"          : {"nullable": False},
         }               
@@ -321,6 +338,8 @@ MAPPINGS = {
         record_path="itens",
         meta_cols=["id", "dataEmissao"],   
         date_col="DataEmissao",
+        # line_number_column="ItemLinha",
+        # line_number_parent_col="CodigoNotaFiscalConsumidor",
         validation_rules={
             "CodigoNotaFiscalConsumidor"          : {"nullable": False},
         }               
@@ -631,9 +650,9 @@ MAPPINGS = {
 
     "map_bling_pedido_venda_item": MappingSpec(
         src_to_tgt={
-            "pedido_venda_item_id"      : "CodigoPedidoVenda",
+            "pedido_venda_id"           : "CodigoPedidoVenda",
             "id"                        : "CodigoPedidoVendaItem",
-            "pedido_venda_item_data"    : "DataPedidoVenda",
+            "pedido_venda_data"         : "DataPedidoVenda",
             "codigo"                    : "CodigoSKU",
             "unidade"                   : "Unidade",
             "quantidade"                : "Quantidade",
@@ -650,7 +669,7 @@ MAPPINGS = {
         key_cols=["CodigoPedidoVendaItem"],
         record_path="itens",
         meta_cols=["id", "data"],
-        meta_prefix="pedido_venda_item_", 
+        meta_prefix="pedido_venda_",
         date_col="DataPedidoVenda",
         validation_rules={
             "CodigoPedidoVenda"          : {"nullable": False},
@@ -733,5 +752,64 @@ MAPPINGS = {
             "Meta"      : "Valor",
         },
         key_cols=["Data","Vendedor","Valor"]   
+    ),
+
+    "map_bling_proposta_comercial": MappingSpec(
+        src_to_tgt={
+            "id"                                    : "CodigoPropostaComercial",
+            "numero"                                : "NumeroProposta",
+            "data"                                  : "Data",
+            "dataProximoContato"                    : "DataProximoContato",
+            "situacao"                              : "Situacao",
+            "contato.id"                            : "CodContato",
+            "loja.id"                               : "CodLoja",
+            "vendedor.id"                           : "CodVendedor",
+            "totalProdutos"                         : "TotalProdutos",
+            "total"                                 : "Total",
+            "desconto"                              : "Desconto",
+            "outrasDespesas"                        : "OutrasDespesas",
+            "totalOutrosItens"                      : "TotalOutrosItens",
+            "garantia"                              : "Garantia",
+            "observacoes"                           : "Observacoes",
+            "observacaoInterna"                     : "ObservacaoInterna",
+            "aosCuidadosDe"                         : "AosCuidadosDe",
+            "introducao"                            : "Introducao",
+            "prazoEntrega"                          : "PrazoEntrega",
+            "transporte.contato.id"                 : "TransporteNome",
+            "transporte.frete"                      : "TransporteFrete",
+            "transporte.quantidadeVolumes"          : "TransporteQuantidadeVolumes",
+            "transporte.prazoEntrega"               : "TransportePrazoEntrega",
+            "transporte.volumes.servico"            : "TransporteVolumeServico",
+            "transporte.volumes.codigoRastreamento" : "TransporteVolumeCodRastreamento",
+        },
+        key_cols=["CodigoPropostaComercial"],  
+        date_col="Data",
+        validation_rules={
+            "CodigoPropostaComercial"   : {"nullable": False, "unique": True},
+        }               
+    ),
+
+    "map_bling_proposta_comercial_item": MappingSpec(
+        src_to_tgt={
+            "proposta_comercial_id"     : "CodigoPropostaComercial",
+            "proposta_comercial_data"   : "Data",
+            "produto.id"                : "CodProduto",
+            "codigo"                    : "CodigoSKU",
+            "unidade"                   : "Unidade",
+            "quantidade"                : "Quantidade",
+            "desconto"                  : "Desconto",
+            "valor"                     : "Valor",
+            "descricaoDetalhada"        : "DescricaoDetalhada",
+        },
+        key_cols=["CodigoPropostaComercial"],
+        record_path="itens",
+        meta_cols=["id", "data"],
+        meta_prefix="proposta_comercial_",
+        date_col="Data",
+        line_number_column="ItemLinha",
+        line_number_parent_col="CodigoPropostaComercial",
+        validation_rules={
+            "CodigoPropostaComercial"    : {"nullable": False},
+        }               
     ),
 }

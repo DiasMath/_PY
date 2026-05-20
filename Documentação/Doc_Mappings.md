@@ -49,6 +49,24 @@ Colunas do nível superior (Pai) que devem ser preservadas ao utilizar o `record
 Prefixo em texto adicionado às colunas geradas pelo `meta_cols`.
 * **Como funciona:** Previne colisão de nomes. Se o Pai e o Filho possuem campos chamados `id`, o uso do `meta_prefix="pedido_"` renomeia o ID do pai para `pedido_id` no DataFrame resultante.
 
+### `line_number_column` (Optional[str]) - *Opcional*
+Parâmetro que ativa a **geração automática de índice sequencial** para cada item em arrays aninhados.
+* **Como funciona:** Quando a API retorna arrays (ex: `itens`, `parcelas`) que **não possuem ID único** no nível do item, este parâmetro injeta um contador sequencial (1, 2, 3...) para garantir unicidade.
+* **Use Case:** Essencial para tabelas de items onde o mesmo produto pode aparecer múltiplas vezes no mesmo documento (ex: cliente compra 2x o mesmo item no pedido).
+* **Padrão de Qualidade:** O nome da coluna deve seguir convenção PascalCase (ex: `ItemLinha`, `SequencialItem`).
+* **Integração com key_cols:** O motor automaticamente inclui `line_number_column` na lista de chaves. A chave final será: `key_cols + [line_number_column]`.
+
+### `line_number_start` (int) - *Opcional*
+Valor inicial do contador sequencial.
+* **Valor Padrão:** `1`
+* **Use Case:** Mantém compatibilidade com numeração legada de sistemas externos.
+
+### `line_number_parent_col` (Optional[str]) - *Opcional*
+Nome da coluna que contém o **ID do documento pai** (Foreign Key).
+* **Como funciona:** Utilizado na estratégia de **Delete por IDs Pais** para evitar "itens fantasmas". Antes do INSERT/MERGE, o pipeline executa `DELETE FROM tabela WHERE ID_Pai IN (ids_da_extração_atual)`.
+* **Use Case:** Tabelas de array filho (ex: `tbSTG_BLING_PedidoVendaItem`) onde itens removidos na origem não devem permanecer na staging.
+* **Benefício:** Garante que a staging espelhe exatamente o estado atual dos dados da API, sem registros órfãos.
+
 ---
 
 ## 3. Exemplos Homologados (Casos de Uso)
@@ -72,12 +90,14 @@ Utilizado para tabelas dimensão estáticas ou semi-estáticas.
     # O pipeline DEVE quebrar se a API não retornar um Código de Produto.
     validation_rules={
         "CodigoProduto": {"nullable": False, "unique": True},
-    }               
+    }
 )
-Exemplo 2: Estruturas Complexas com Explosão de Array (1:N)
-Utilizado para tabelas Fato ou dimensões mestre-detalhe (ex: Itens do Pedido).
+```
 
-Python
+### Exemplo 2: Estruturas Complexas com Explosão de Array (1:N) - COM ÍNDICE SEQUENCIAL
+Utilizado para tabelas Fato ou dimensões mestre-detalhe (ex: Itens do Pedido) onde a API não retorna ID único no nível do item.
+
+```python
 "map_bling_pedido_venda_item": MappingSpec(
     src_to_tgt={
         # ATENÇÃO: Os campos abaixo pertencem ao objeto de "Item" na API
@@ -85,29 +105,38 @@ Python
         "codigo"                    : "CodigoSKU",
         "quantidade"                : "Quantidade",
         "valor"                     : "Valor",
-        
+
         # Os campos abaixo pertencem ao "Cabeçalho do Pedido" (resolvidos pelo meta_cols)
         "pedido_venda_item_id"      : "CodigoPedidoVenda",
         "pedido_venda_item_data"    : "DataPedidoVenda",
     },
-    
-    # Chave de negócio altamente granular (Composta) para garantir unicidade do item
-    key_cols=["CodigoPedidoVendaItem", "CodigoSKU", "Quantidade", "Valor"], 
-    
+
+    # Chave de negócio: O motor automaticamente adiciona "ItemLinha" à chave
+    # Resultado: ["CodigoPedidoVendaItem", "CodigoSKU", "Quantidade", "Valor", "ItemLinha"]
+    key_cols=["CodigoPedidoVendaItem", "CodigoSKU", "Quantidade", "Valor"],
+
     # 1. Busca o array "itens" dentro do JSON principal
     record_path="itens",
-    
+
     # 2. Pega os campos "id" e "data" do cabeçalho do pedido
     meta_cols=["id", "data"],
-    
+
     # 3. Adiciona o prefixo para evitar conflito com o "id" do item
-    meta_prefix="pedido_venda_item_", 
-    
+    meta_prefix="pedido_venda_item_",
+
+    # 4. ✅ ATIVA A INJEÇÃO DE ÍNDICE SEQUENCIAL (1, 2, 3...)
+    # Isso garante que itens duplicados (mesmo produto, 2x no mesmo pedido) tenham chave única
+    line_number_column="ItemLinha",
+
+    # 5. ✅ DEFINE A COLUNA DO ID PAI PARA DELETE AUTOMÁTICO
+    # Antes do INSERT, limpa os itens antigos deste pedido na staging
+    line_number_parent_col="CodigoPedidoVenda",
+
     # Contrato de Dados: É impossível existir um item órfão (sem ID do pedido atrelado)
     validation_rules={
         "CodigoPedidoVenda" : {"nullable": False},
         "CodigoSKU"         : {"nullable": False},
-    }               
+    }
 )
 ```
 

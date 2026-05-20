@@ -281,9 +281,15 @@ def run_tenant_pipeline(
                     full_config = getattr(job_spec, 'full_load_config', None)
                     
                     if full_config:
-                        today_wd = datetime.now().weekday()
-                        if today_wd == full_config.get('weekday', -1):
-                            log.info(f"📅 [{job_spec.name}] Hoje é dia de Carga Agendada/Full (Dia {today_wd}).")
+                        # Formato customizado: 1=Segunda, 2=Terça, ..., 7=Domingo
+                        # Python weekday(): 0=Segunda, 1=Terça, ..., 6=Domingo
+                        full_weekday = full_config.get('weekday', -1)
+                        today_wd = datetime.now().weekday()  # 0-6
+                        # Converte 1-7 para 0-6 (ex: 7->6, 1->0)
+                        target_wd = full_weekday - 1 if full_weekday > 0 else -1
+                        if today_wd == target_wd:
+                            day_name = {1: "Segunda", 2: "Terça", 3: "Quarta", 4: "Quinta", 5: "Sexta", 6: "Sábado", 7: "Domingo"}.get(full_weekday, f"Dia {full_weekday}")
+                            log.info(f"📅 [{job_spec.name}] Hoje é dia de Carga Agendada/Full ({day_name}).")
                             log.info("   -> O cálculo incremental automático será IGNORADO.")
                             
                             is_full_load_mode = True

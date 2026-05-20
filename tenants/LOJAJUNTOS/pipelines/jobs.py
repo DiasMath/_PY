@@ -77,7 +77,7 @@ JOBS: List[Job] = [
         params={ "dataVencimentoInicial": "2026-01-01" }, # Já pega tudo pra frente 
         param_matrix={ "situacao": [1, 2, 3, 4, 5] },
         full_load_config={
-            "weekday": 6, # Domingo
+            "weekday": 7, # Domingo
             "delete_insert": True,
             "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataVencimentoInicial",
@@ -108,7 +108,7 @@ JOBS: List[Job] = [
         },
         param_matrix={ "situacoes[]": [1, 2, 3, 4, 5] },
         full_load_config={
-            "weekday": 6, # Domingo
+            "weekday": 7, # Domingo
             "delete_insert": True,
             "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataInicial",
@@ -146,7 +146,7 @@ JOBS: List[Job] = [
             "days_to_load": 30
         },
         full_load_config={
-            "weekday": 6, # Domingo
+            "weekday": 7, # Domingo
             "delete_insert": True,
             "years": [2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataInicial",
@@ -172,7 +172,6 @@ JOBS: List[Job] = [
         enrichment_requests_per_minute=150,
         delete_insert=True
     ),
-
 
     # ========= FORMAS PAGAMENTO ========= #
     Job(
@@ -224,7 +223,7 @@ JOBS: List[Job] = [
             "days_to_load": 30
         },
         full_load_config={
-            "weekday": 6,
+            "weekday": 7,
             "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
@@ -262,7 +261,7 @@ JOBS: List[Job] = [
             "days_to_load": 30
         },
         full_load_config={
-            "weekday": 6,
+            "weekday": 7,
             "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
@@ -332,7 +331,7 @@ JOBS: List[Job] = [
             "days_to_load": 30
         },
         full_load_config={
-            "weekday": 6,
+            "weekday": 7,
             "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
@@ -370,7 +369,7 @@ JOBS: List[Job] = [
             "days_to_load": 30
         },
         full_load_config={
-            "weekday": 6,
+            "weekday": 7,
             "delete_insert": True,
             "years": [2025, 2026],
             "date_param_start": "dataEmissaoInicial",
@@ -651,7 +650,7 @@ JOBS: List[Job] = [
             "days_to_load"      : 30
         },
         full_load_config={
-            "weekday"           : 6,
+            "weekday"           : 7,
             "delete_insert"     : True,
             "years"             : [2025, 2026],
             "date_param_start"  : "dataInicial",
@@ -681,7 +680,7 @@ JOBS: List[Job] = [
             "days_to_load"      : 30
         },
         full_load_config={
-            "weekday"           : 6,
+            "weekday"           : 7,
             "delete_insert"     : True,
             "years"             : [2025, 2026],
             "date_param_start"  : "dataInicial",
@@ -765,6 +764,67 @@ JOBS: List[Job] = [
         destination_path="tenants/LOJAJUNTOS/data/metas_vendedor.csv",
         auth=GOOGLE_AUTH_CONFIG,
         delete_insert=True
+    ),
+
+    # ========= PROPOSTAS COMERCIAIS ========= #
+    Job(
+        name="Carga STG Bling Proposta Comercial",
+        map_id="map_bling_proposta_comercial",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_PropostaComercial",
+        endpoint="propostas-comerciais",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path= "data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        incremental_config={
+            "enabled"           : True,
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+            "days_to_load"      : 30
+        },
+        full_load_config={
+            "weekday"           : 7,
+            "delete_insert"     : True,
+            "years"             : [2025, 2026],
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+        },
+    ),
+
+    Job(
+        name="Carga STG Bling Proposta Comercial Item",
+        map_id="map_bling_proposta_comercial_item",
+        type="api",
+        db_name="DB_STG_NAME",
+        table="tbSTG_BLING_PropostaComercialItem",
+        endpoint="propostas-comerciais",
+        auth=BLING_OAUTH_CONFIG,
+        paging=PAGING,
+        enrich_by_id=True,
+        enrichment_strategy='sequential',
+        data_path= "data",
+        detail_data_path="data",
+        requests_per_minute=180,
+        enrichment_requests_per_minute=150,
+        incremental_config={
+            "enabled"           : True,
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+            "days_to_load"      : 30
+        },
+        full_load_config={
+            "weekday"           : 7,
+            "delete_insert"     : True,
+            "years"             : [2025, 2026],
+            "date_param_start"  : "dataInicial",
+            "date_param_end"    : "dataFinal",
+        },
     ),
 
 ]
