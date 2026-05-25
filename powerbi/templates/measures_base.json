@@ -1,0 +1,8 @@
+[
+    {
+        "name": "Total Vencido CR",
+        "expression": "VAR _Hoje = TODAY()\nRETURN CALCULATE([Total a Receber], 'Fato Movimentações Financeiras'[Status] = ${STATUS_ABERTO})",
+        "formatString": "\"R$ \"\\ #,0.00",
+        "displayFolder": "1. Risco"
+    }
+]

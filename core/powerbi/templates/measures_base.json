@@ -1,0 +1,8 @@
+[
+  {
+    "name": "Receita Bruta",
+    "expression": "CALCULATE('${TABELA_FINANCEIRA}'[ValorTotal], '${TABELA_CATEGORIA}'[Nome] = ${VALOR_RECEITA})",
+    "formatString": "\"R$ \"\\ #,0.00",
+    "displayFolder": "_Medidas\\1. Financeiro"
+  }
+]

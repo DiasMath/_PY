@@ -1,0 +1,12 @@
+[
+  {
+    "name": "Comissão Exclusiva LOJAJUNTOS",
+    "expression": "VAR _Taxa = 0.05\nRETURN CALCULATE([Valor Financeiro Bruto] * _Taxa)",
+    "formatString": "\"R$ \"\\ #,0.00",
+    "displayFolder": "Financeiro\\3. Exclusivas Cliente",
+    "description": "Cálculo de comissão exclusivo da Loja Juntos."
+  }
+
+
+
+]

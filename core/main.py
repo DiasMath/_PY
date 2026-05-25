@@ -64,6 +64,7 @@ from core.adapters.db_adapter import DatabaseSourceAdapter
 from core.adapters.file_adapter import FileSourceAdapter
 from core.adapters.google_sheets_adapter import GoogleSheetsAdapter
 from core.adapters.google_drive_adapter import GoogleDriveAdapter
+from core.powerbi.dax_injector import PowerBIModelModifier # NOVO IMPORT
 
 # --- CONFIGURAÇÃO DE LOGGING ---
 LOGGING_CONFIG = {
@@ -528,8 +529,37 @@ if __name__ == "__main__":
     parser.add_argument("-e", "--export", action="store_true", help="Exporta dados para Excel.")
     parser.add_argument("-l", "--linhas", type=int, default=10, help="Limite de linhas.")
     parser.add_argument("-po","--procs-only", action="store_true", help="Executa apenas procedures.")
+    parser.add_argument("-pbi","--update-pbi", action="store_true", help="Atualiza as medidas DAX no arquivo Model.bim do Power BI") # NOVO ARGUMENTO
     args = parser.parse_args()
     
+    if args.update_pbi:
+        tenants_to_update = args.tenants
+        if not tenants_to_update:
+            # Se não passar tenant no comando, pega as pastas que tem o config.json do PBI
+            all_tenants_dirs = [d for d in (ROOT_DIR / "tenants").iterdir() if d.is_dir() and not d.name.startswith('_')]
+            tenants_to_update = [t.name for t in all_tenants_dirs if (t / "powerbi" / "config.json").exists()]
+            
+            if not tenants_to_update:
+                log.error("❌ Nenhum tenant configurado para o Power BI foi encontrado.")
+                sys.exit(1)
+
+        for tenant in tenants_to_update:
+            log.info(f"\n⚡ Iniciando automação Power BI para o tenant: {tenant}")
+            try:
+                modifier = PowerBIModelModifier(
+                    medidas_path="powerbi/templates/measures_base.json",
+                    cliente_config_path=f"tenants/{tenant}/powerbi/config.json"
+                )
+                success = modifier.execute()
+                if success:
+                    log.info(f"✅ Power BI atualizado com sucesso para {tenant}.")
+                else:
+                    log.error(f"❌ Falha na atualização do Power BI para {tenant}.")
+            except Exception as e:
+                log.error(f"❌ Erro ao tentar atualizar {tenant}: {e}")
+        
+        sys.exit(0) # Termina o script aqui para não rodar a carga do banco de dados (ETL)
+
     tenants_to_run = args.tenants
     if not tenants_to_run:
         all_tenants_dirs = [d for d in (ROOT_DIR / "tenants").iterdir() if d.is_dir() and not d.name.startswith('_')]
