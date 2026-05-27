@@ -18,49 +18,83 @@ class PowerBIModelModifier:
         self.cliente_config_path = ROOT_DIR / cliente_config_path if not Path(cliente_config_path).is_absolute() else Path(cliente_config_path)
         self.bim_path = None
 
+    def _carregar_todas_medidas_da_pasta(self, caminho_pasta: Path) -> list:
+        """Varre uma pasta e subpastas procurando por arquivos .json e consolida as medidas."""
+        medidas_consolidadas = []
+        if not caminho_pasta.exists():
+            return medidas_consolidadas
+
+        # Procura por todos os arquivos .json recursivamente dentro da pasta fornecida
+        arquivos_json = caminho_pasta.glob("**/*.json")
+        
+        for arquivo in arquivos_json:
+            # Pula o config.json do cliente se estiver escaneando a pasta do tenant
+            if arquivo.name == "config.json":
+                continue
+                
+            try:
+                with open(arquivo, "r", encoding="utf-8") as f:
+                    conteudo = json.load(f)
+                    if isinstance(conteudo, list):
+                        medidas_consolidadas.extend(conteudo)
+                        log.info(f"📂 Arquivo de medidas carregado: {arquivo.relative_to(ROOT_DIR)}")
+                    else:
+                        log.warning(f"⚠️ O arquivo {arquivo.name} foi ignorado pois não contém uma lista JSON.")
+            except Exception as e:
+                log.error(f"❌ Erro ao ler o arquivo de medidas {arquivo.name}: {e}")
+                raise
+
+        return medidas_consolidadas
+
     def load_configs(self) -> tuple[list, dict]:
-        """Carrega e valida os templates de medidas (Base + Customizadas) e config do cliente."""
-        if not self.medidas_path.exists():
-            raise FileNotFoundError(f"Template de medidas não encontrado: {self.medidas_path}")
+        """Carrega as configurações do cliente e consolida os templates de pastas modulares."""
         if not self.cliente_config_path.exists():
             raise FileNotFoundError(f"Configuração do cliente não encontrada: {self.cliente_config_path}")
 
-        # 1. Carrega as Configurações e a Base Global
+        # 1. Carrega as Configurações do Cliente Primeiro
         with open(self.cliente_config_path, "r", encoding="utf-8") as f:
             cliente_config = json.load(f)
-            
-        with open(self.medidas_path, "r", encoding="utf-8") as f:
-            medidas_base = json.load(f)
 
-        if not isinstance(medidas_base, list):
-            raise ValueError("O template de medidas deve ser uma lista JSON (array).")
+        # =================================================================
+        # 2. CARREGAMENTO MODULAR DO TEMPLATE GLOBAL (PASTA OU ARQUIVO)
+        # =================================================================
+        medidas_base = []
+        if not cliente_config.get("ignorar_template_base", False):
+            if self.medidas_path.is_dir():
+                medidas_base = self._carregar_todas_medidas_da_pasta(self.medidas_path)
+            elif self.medidas_path.is_file():
+                with open(self.medidas_path, "r", encoding="utf-8") as f:
+                    medidas_base = json.load(f)
+            
+            log.info(f"Total de medidas carregadas do template global: {len(medidas_base)}")
+        else:
+            log.info(f"O tenant {cliente_config.get('cliente')} ignorou todo o template base global.")
 
         # =================================================================
         # LÓGICA DE FILTROS E EXCLUSÕES DO CLIENTE (BLACKLIST)
         # =================================================================
-        # Cenário A: O cliente quer ignorar TODA a base global?
-        if cliente_config.get("ignorar_template_base", False):
-            log.info(f"O tenant {cliente_config.get('cliente')} ignorou todo o template base global.")
-            medidas_base = []
-        else:
-            # Cenário B: O cliente quer ignorar apenas algumas medidas específicas?
-            medidas_ignoradas = cliente_config.get("medidas_ignoradas", [])
-            if medidas_ignoradas:
-                medidas_base = [m for m in medidas_base if m["name"] not in medidas_ignoradas]
-                log.info(f"Ignorando as seguintes medidas base para este tenant: {medidas_ignoradas}")
+        medidas_ignoradas = cliente_config.get("medidas_ignoradas", [])
+        if medidas_ignoradas:
+            medidas_base = [m for m in medidas_base if m.get("name") not in medidas_ignoradas]
+            log.info(f"Ignorando as seguintes medidas base para este tenant: {medidas_ignoradas}")
 
         # =================================================================
-        # 2. INJEÇÃO DE MEDIDAS CUSTOMIZADAS DO CLIENTE (OVERRIDE)
+        # 3. INJEÇÃO DE MEDIDAS CUSTOMIZADAS DO CLIENTE (PASTA POWERBI RAIZ)
         # =================================================================
-        custom_medidas_path = self.cliente_config_path.parent / "measures_custom.json"
+        pasta_powerbi_cliente = ROOT_DIR / "tenants" / cliente_config["cliente"] / "powerbi"
+        arquivo_custom_antigo = pasta_powerbi_cliente / "measures_custom.json"
         
-        if custom_medidas_path.exists():
-            with open(custom_medidas_path, "r", encoding="utf-8") as f:
+        medidas_custom = []
+        
+        # O robô agora varre qualquer pasta que estiver dentro do powerbi do cliente
+        if pasta_powerbi_cliente.exists() and pasta_powerbi_cliente.is_dir():
+            medidas_custom = self._carregar_todas_medidas_da_pasta(pasta_powerbi_cliente)
+        elif arquivo_custom_antigo.exists():
+            with open(arquivo_custom_antigo, "r", encoding="utf-8") as f:
                 medidas_custom = json.load(f)
                 
-            if not isinstance(medidas_custom, list):
-                raise ValueError(f"O ficheiro {custom_medidas_path.name} deve ser uma lista JSON.")
-                
+        # Se houver medidas customizadas, faz a mesclagem (Override)
+        if medidas_custom:
             medidas_dict = {m["name"]: m for m in medidas_base if "name" in m}
             
             for cm in medidas_custom:
@@ -71,16 +105,16 @@ class PowerBIModelModifier:
             medidas_base = list(medidas_dict.values())
             log.info(f"Integradas {len(medidas_custom)} medidas customizadas exclusivas do tenant.")
 
-        # 3. VALIDAÇÕES FINAIS
+        # 4. VALIDAÇÕES FINAIS
         for medida in medidas_base:
             if "name" not in medida:
-                raise ValueError(f"Uma das medidas no template está sem o campo obrigatório 'name': {medida}")
+                raise ValueError(f"Uma das medidas carregadas está sem o campo obrigatório 'name': {medida}")
 
         if "tabela_destino" not in cliente_config:
-            raise ValueError("O ficheiro de configuração do cliente não possui 'tabela_destino'.")
+            raise ValueError("O arquivo de configuração do cliente não possui 'tabela_destino'.")
             
         if "cliente" not in cliente_config:
-            raise ValueError("O ficheiro de configuração do cliente não possui a chave 'cliente'.")
+            raise ValueError("O arquivo de configuração do cliente não possui a chave 'cliente'.")
             
         if "parametros" not in cliente_config:
             cliente_config["parametros"] = {}
@@ -94,9 +128,16 @@ class PowerBIModelModifier:
             campos_texto = ["expression", "formatString", "displayFolder", "description"]
             
             for campo in campos_texto:
-                if campo in processed_measure and isinstance(processed_measure[campo], str):
-                    template = Template(processed_measure[campo])
-                    processed_measure[campo] = template.safe_substitute(parametros)
+                if campo in processed_measure:
+                    # Se o campo for uma lista (ex: expression formatada em linhas), junta com \n
+                    valor_bruto = processed_measure[campo]
+                    if isinstance(valor_bruto, list):
+                        valor_bruto = "\n".join(valor_bruto)
+                    
+                    # Substitui as variáveis (placeholders) se for uma string válida
+                    if isinstance(valor_bruto, str):
+                        template = Template(valor_bruto)
+                        processed_measure[campo] = template.safe_substitute(parametros)
             
             processed_measures.append(processed_measure)
         return processed_measures
@@ -191,6 +232,35 @@ class PowerBIModelModifier:
 
             if not self.bim_path.exists():
                 raise FileNotFoundError(f"Ficheiro Model.bim não encontrado: {self.bim_path}")
+            
+            # =================================================================
+            # FAILSAFE: VERIFICAÇÃO DE STATE DRIFT (Evita sobrescrever trabalho)
+            # =================================================================
+            # Pega o timestamp (em Unix Epoch) da última modificação do Power BI
+            bim_mtime = os.path.getmtime(self.bim_path)
+            
+            # Acha o arquivo JSON customizado mais recente desse cliente
+            pasta_powerbi_cliente = ROOT_DIR / "tenants" / tenant_id / "powerbi"
+            arquivos_json_cliente = list(pasta_powerbi_cliente.glob("**/*.json"))
+            
+            if arquivos_json_cliente:
+                # Pega a data de modificação do JSON mais recente
+                json_mais_recente_mtime = max(os.path.getmtime(f) for f in arquivos_json_cliente)
+                
+                # Se o Power BI foi editado DEPOIS dos arquivos JSON, temos State Drift!
+                # (Damos uma margem de segurança de 60 segundos)
+                if bim_mtime > (json_mais_recente_mtime + 60):
+                    data_pbi = datetime.fromtimestamp(bim_mtime).strftime('%Y-%m-%d %H:%M:%S')
+                    data_json = datetime.fromtimestamp(json_mais_recente_mtime).strftime('%Y-%m-%d %H:%M:%S')
+                    mensagem_erro = (
+                        f"🚨 STATE DRIFT DETECTADO NO TENANT {tenant_id}! 🚨\n"
+                        f"O arquivo Model.bim foi alterado manualmente no Power BI em {data_pbi}.\n"
+                        f"Os seus arquivos de código (.json) são mais antigos ({data_json}).\n"
+                        f"AÇÃO: Rode o 'extrator_medidas.py' primeiro para salvar as mudanças, ou o seu código destruirá o trabalho manual."
+                    )
+                    log.error(mensagem_erro)
+                    return False # Aborta a injeção silenciosamente para proteger o arquivo!
+            # =================================================================
 
             processed_measures = self.process_measure_templates(medidas_base, config_cliente["parametros"])
             

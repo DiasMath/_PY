@@ -1,0 +1,14 @@
+[
+  {
+    "name": "Fluxo Entradas",
+    "expression": [
+      "CALCULATE(",
+      "    [${MEDIDA_FINANCEIRA_BASE}],",
+      "    '${TABELA_MOVIMENTACAO_FINANCEIRA}'[TipoMovimentacao] = \"Contas a receber\",",
+      "    USERELATIONSHIP('Dim Tempo'[IdTempo], '${TABELA_MOVIMENTACAO_FINANCEIRA}'[IdTempoLiquidacao])",
+      ")"
+    ],
+    "formatString": "\"R$ \"\\ #,0.00;-\"R$ \"\\ #,0.00;\"R$ \"\\ #,0.00",
+    "displayFolder": "Financeiro",
+    "description": "Soma os recebimentos usando a Data de Liquidação (ignora fins de semana e usa D+1 para boletos)."
+  }]

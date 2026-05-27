@@ -1,0 +1,14 @@
+{
+  "cliente": "LOJAJUNTOS",
+  "tabela_destino": "_Medidas",
+  "ignorar_template_base": true,
+  "medidas_ignoradas": [],
+  "parametros": {
+    "DATA_CORTE": "2026, 5, 25",
+    "SITUACAO_ABERTO": "\"Em aberto\"",
+    "TABELA_MOVIMENTACAO_FINANCEIRA": "Fato Movimentações Financeiras",
+    "TABELA_CATEGORIA": "'Dim Categoria Financeira'",
+    "VALOR_RECEITA": "\"Receita Operacional\"",
+    "MEDIDA_FINANCEIRA_BASE": "Valor Financeiro Bruto"
+  }
+}

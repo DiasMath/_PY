@@ -547,8 +547,8 @@ if __name__ == "__main__":
             log.info(f"\n⚡ Iniciando automação Power BI para o tenant: {tenant}")
             try:
                 modifier = PowerBIModelModifier(
-                    medidas_path="powerbi/templates/measures_base.json",
-                    cliente_config_path=f"tenants/{tenant}/powerbi/config.json"
+                    medidas_path="powerbi/templates",
+                    cliente_config_path=f"tenants/{tenant}/config/config.json"
                 )
                 success = modifier.execute()
                 if success:

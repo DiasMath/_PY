@@ -148,7 +148,7 @@ JOBS: List[Job] = [
         full_load_config={
             "weekday": 7, # Domingo
             "delete_insert": True,
-            "years": [2025, 2026, 2027, 2028, 2029, 2030],
+            "years": [2020,2021,2022,2023,2024,2025, 2026, 2027, 2028, 2029, 2030],
             "date_param_start": "dataInicial",
             "date_param_end": "dataFinal",
             "date_format": "dd/mm/yyyy",
