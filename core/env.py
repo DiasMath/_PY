@@ -1,4 +1,7 @@
 import logging
+import logging.handlers
+import os
+import time
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -48,3 +51,114 @@ def load_tenant_env(tenant_id: str) -> bool:
     load_dotenv(dotenv_path=tenant_env_path, override=True)
     
     return True
+
+
+def load_tenant_env_sandbox(tenant_id: str) -> tuple:
+    """
+    Carrega o env do tenant com isolamento completo (sandbox).
+
+    Fluxo:
+      1. Salva snapshot de os.environ ANTES de carregar
+      2. Chama load_tenant_env() (global + tenant override)
+      3. Retorna (cleanup_fn, success) — cleanup restaura o snapshot
+
+    Isso garante que:
+      - Variáveis per-tenant (DB_STG_NAME, OAUTH_*, etc.) não vazam entre tenants
+      - Variáveis globais são preservadas
+      - Funciona para execução sequencial e paralela (ProcessPoolExecutor)
+
+    Uso:
+        cleanup, ok = load_tenant_env_sandbox("LOJAJUNTOS")
+        if not ok:
+            return -1, {"error": "env não encontrado"}, [], []
+        try:
+            ...  # executa pipeline do tenant
+        finally:
+            cleanup()  # restaura o estado anterior
+
+    Returns:
+        Tupla (cleanup_fn, success_bool).
+    """
+    # 1. Snapshot do estado atual
+    snapshot = os.environ.copy()
+
+    # 2. Carrega env do tenant (pode sobrescrever variáveis)
+    success = load_tenant_env(tenant_id)
+
+    # 3. Função de limpeza
+    def cleanup():
+        os.environ.clear()
+        os.environ.update(snapshot)
+
+    return cleanup, success
+
+
+def setup_tenant_logger(tenant_id: str, log_dir: str = "logs") -> logging.Handler:
+    """
+    Cria um RotatingFileHandler para o log do tenant.
+
+    O handler é adicionado ao root logger e escrito em logs/{tenant_id}.log.
+    Rotação: tamanho máximo LOG_MAX_SIZE_MB (padrão 10MB), backupCount LOG_BACKUP_COUNT (padrão 5).
+
+    Args:
+        tenant_id: ID do tenant (ex: "LOJAJUNTOS").
+        log_dir: Diretório onde os logs são salvos (padrão: "logs").
+
+    Returns:
+        O handler criado (para poder remover depois com removeHandler + close).
+    """
+    log_path = ROOT_DIR / log_dir / f"{tenant_id}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    max_bytes = int(os.getenv("LOG_MAX_SIZE_MB", "10")) * 1024 * 1024
+    backup_count = int(os.getenv("LOG_BACKUP_COUNT", "5"))
+
+    handler = logging.handlers.RotatingFileHandler(
+        log_path,
+        maxBytes=max_bytes,
+        backupCount=backup_count,
+        encoding="utf-8"
+    )
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    ))
+    handler.setLevel(logging.INFO)
+
+    # Adiciona ao root logger para capturar logs de todos os módulos
+    logging.getLogger().addHandler(handler)
+
+    log.info(f"📝 Log do tenant '{tenant_id}' configurado em: {log_path}")
+    return handler
+
+
+def cleanup_old_logs(log_dirs: list = None) -> int:
+    """
+    Deleta arquivos de log mais antigos que LOG_RETENTION_DAYS.
+
+    Varre os diretórios informados e remove arquivos com
+    modified_time superior ao limite de retenção.
+
+    Args:
+        log_dirs: Lista de diretórios relativos à raiz do projeto.
+                  Padrão: ["logs", "nightly_logs"].
+
+    Returns:
+        Quantidade de arquivos deletados.
+    """
+    if log_dirs is None:
+        log_dirs = ["logs", "nightly_logs"]
+
+    retention_days = int(os.getenv("LOG_RETENTION_DAYS", "30"))
+    cutoff = time.time() - (retention_days * 86400)
+    deleted = 0
+
+    for log_dir in log_dirs:
+        dir_path = ROOT_DIR / log_dir
+        if not dir_path.exists():
+            continue
+        for f in dir_path.glob("*.log*"):
+            if f.is_file() and f.stat().st_mtime < cutoff:
+                f.unlink()
+                deleted += 1
+
+    return deleted

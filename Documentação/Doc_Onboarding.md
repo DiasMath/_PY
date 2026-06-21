@@ -28,7 +28,8 @@ tenants/
 Passo 2.2: Configuração do .env interno
 Crie o arquivo tenants/NOVA_EMPRESA/config/.env. Aqui ficarão os tokens da API e as credenciais do Banco de Dados (Staging) deste cliente específico.
 
-Snippet de código
+Exemplo com OAuth2:
+```bash
 # tenants/NOVA_EMPRESA/config/.env
 
 # IDENTIFICAÇÃO
@@ -41,9 +42,49 @@ DB_USER=root_nova_empresa
 DB_PASS=senha_super_segura_123
 DB_NAME=stg_nova_empresa
 
-# CREDENCIAIS DE API (Ex: ERP do Cliente)
-API_BASE_URL=[https://api.erp-cliente.com.br/v1](https://api.erp-cliente.com.br/v1)
-API_BEARER_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpX...
+# CREDENCIAIS OAUTH2 (Bling, Tiny, etc)
+OAUTH_CLIENT_ID=seu_client_id_aqui
+OAUTH_CLIENT_SECRET=seu_client_secret_aqui
+OAUTH_TOKEN_URL=https://api.erp-cliente.com.br/oauth/token
+OAUTH_REDIRECT_URI=http://localhost:8000/callback
+```
+
+Exemplo com API Key:
+```bash
+# tenants/NOVA_EMPRESA/config/.env
+
+# IDENTIFICAÇÃO
+TENANT_ID=NOVA_EMPRESA
+
+# CREDENCIAIS DE BANCO DE DADOS
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_USER=root_nova_empresa
+DB_PASS=senha_super_segura_123
+DB_NAME=stg_nova_empresa
+
+# CREDENCIAIS DE API (API Key)
+API_INTERNA_KEY=sua_chave_api_aqui_123456
+```
+
+Exemplo com Basic Auth:
+```bash
+# tenants/NOVA_EMPRESA/config/.env
+
+# IDENTIFICAÇÃO
+TENANT_ID=NOVA_EMPRESA
+
+# CREDENCIAIS DE BANCO DE DADOS
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_USER=root_nova_empresa
+DB_PASS=senha_super_segura_123
+DB_NAME=stg_nova_empresa
+
+# CREDENCIAIS DE API (Basic Auth)
+API_LEGADA_USER=meu_usuario
+API_LEGADA_PASS=minha_senha_segura
+```
 
 3. Implementação das Regras de Negócio
 Agora vamos criar as regras no diretório pipelines/. Vamos exemplificar dois cenários comuns:
@@ -106,7 +147,7 @@ Passo 3.2: Criando as Tarefas em jobs.py
 O arquivo jobs.py diz ao motor Python principal como executar as extrações definidas no mapeamento.
 Crie e edite tenants/NOVA_EMPRESA/pipelines/jobs.py.
 
-Python
+```python
 # tenants/NOVA_EMPRESA/pipelines/jobs.py
 
 from typing import List, Dict, Any
@@ -114,13 +155,16 @@ import os
 from core.models import Job
 
 # 1. Configurações Globais do Tenant (Reutilizáveis)
-# Exemplo de configuração de Autenticação
+
+# Configuração de Autenticação via API Key (via header)
 API_AUTH_CONFIG: Dict[str, Any] = {
-    "kind": "bearer",
-    "token_env": "API_BEARER_TOKEN", # Busca a chave no .env
+    "kind": "api_key",
+    "key_env": "API_INTERNA_KEY",          # Nome da var no .env
+    "header_name": "X-API-Key",            # Opcional
+    "send_as": "header",                   # Padrão
 }
 
-# Exemplo de configuração de Paginação
+# Configuração de Paginação
 PAGING_CONFIG: Dict[str, Any] = {
     "mode": "page",
     "page_param": "pagina",

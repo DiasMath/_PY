@@ -408,15 +408,20 @@ class TestGoogleSheetsAdapter:
         assert result.empty
     @patch('core.adapters.google_sheets_adapter.adapter_utils.get_google_credentials')
     @patch('core.adapters.google_sheets_adapter.adapter_utils.build_google_service')
-    @patch('core.adapters.google_sheets_adapter.adapter_utils.export_spreadsheet_to_file')
     @patch('core.adapters.google_sheets_adapter.FileSourceAdapter')
-    def test_extract_with_download(self, mock_file, mock_export, mock_build, mock_get_creds):
+    def test_extract_with_download(self, mock_file, mock_build, mock_get_creds):
         """Testa modo download exporta e retorna DataFrame."""
+        # Mock do service Google Sheets
         mock_service = Mock()
         mock_get_creds.return_value = Mock()
         mock_build.return_value = mock_service
         
-        mock_df = pd.DataFrame({'col1': ['a']})
+        # Mock da resposta da API do Sheets (spreadsheets().values().get().execute())
+        mock_api_response = {'values': [['col1', 'col2'], ['a', 'b']]}
+        mock_service.spreadsheets.return_value.values.return_value.get.return_value.execute.return_value = mock_api_response
+        
+        # Mock do FileSourceAdapter
+        mock_df = pd.DataFrame({'col1': ['a'], 'col2': ['b']})
         mock_file_instance = Mock()
         mock_file_instance.extract_raw.return_value = mock_df
         mock_file.return_value = mock_file_instance
@@ -760,7 +765,7 @@ class TestAPISourceAdapter:
         )
         
         assert adapter.endpoint == 'test'
-        assert adapter._oauth_client is None
+        assert adapter._auth_client is None
         assert adapter._session == mock_session
     @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com', 'OAUTH_TOKEN_URL': 'https://oauth.test.com', 'OAUTH_CLIENT_ID': 'client', 'OAUTH_CLIENT_SECRET': 'secret', 'OAUTH_REDIRECT_URI': 'http://localhost'})
     def test_get_headers_with_oauth2(self):
@@ -776,8 +781,9 @@ class TestAPISourceAdapter:
         
         mock_oauth_instance = Mock()
         mock_oauth_instance.ensure_access_token.return_value = 'test_token_123'
+        mock_oauth_instance.get_auth_headers.return_value = None
         
-        with patch('core.adapters.api_adapter.OAuth2Client', return_value=mock_oauth_instance):
+        with patch('core.auth.factory.create_auth_client', return_value=mock_oauth_instance):
             adapter = APISourceAdapter(endpoint='test', auth=auth, _http_get=Mock())
             
             result = adapter._get_headers()

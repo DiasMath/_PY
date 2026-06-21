@@ -49,7 +49,7 @@ def test_bling_api_call(client_id: str) -> bool:
     scope = os.getenv("OAUTH_SCOPE") # Opcional
 
     # 2. Localiza o cache usando o ID (Hash)
-    token_file = ROOT_DIR / ".secrets" / f"bling_tokens_{cid}.json"
+    token_file = ROOT_DIR / ".secrets" / f"oauth2_tokens_{cid}.json"
     
     if not token_file.exists():
         print(f"❌ Token não encontrado em: {token_file}")

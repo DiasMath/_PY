@@ -20,6 +20,20 @@ project_root = Path(__file__).resolve().parents[2]
 if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
 
+def _run_pytest_module(module_filename: str) -> bool:
+    """Executa um módulo de teste pytest via subprocess, no padrão do runner."""
+    import subprocess
+    venv_python = project_root / ".venv" / "Scripts" / "python.exe"
+    if venv_python.exists():
+        python_exec = str(venv_python)
+    else:
+        python_exec = "python"
+    result = subprocess.run(
+        [python_exec, "-m", "pytest", str(project_root / "core/tests" / module_filename), "-v", "--tb=short"],
+        capture_output=False
+    )
+    return result.returncode == 0
+
 def run_test(test_name: str, client_id: str) -> bool:
     """Executa um teste específico baseado no nome."""
     print(f"\n{'='*60}")
@@ -55,17 +69,55 @@ def run_test(test_name: str, client_id: str) -> bool:
             return test_alerts_integration(client_id)
         
         elif test_name == "adapters":
-            import subprocess
-            venv_python = project_root / ".venv" / "Scripts" / "python.exe"
-            if venv_python.exists():
-                python_exec = str(venv_python)
-            else:
-                python_exec = "python"
-            result = subprocess.run(
-                [python_exec, "-m", "pytest", str(project_root / "core/tests/test_adapters.py"), "-v", "--tb=short"],
-                capture_output=False
-            )
-            return result == 0
+            return _run_pytest_module("test_adapters.py")
+        
+        elif test_name == "preprocess":
+            return _run_pytest_module("test_preprocess.py")
+        
+        elif test_name == "execute_job":
+            return _run_pytest_module("test_execute_job.py")
+        
+        elif test_name == "env_unit":
+            return _run_pytest_module("test_env.py")
+        
+        elif test_name == "parallel":
+            return _run_pytest_module("test_parallel.py")
+        
+        elif test_name == "strategies":
+            return _run_pytest_module("test_strategies.py")
+        
+        elif test_name == "auth":
+            return _run_pytest_module("test_auth.py")
+        
+        elif test_name == "datamat_unit":
+            return _run_pytest_module("test_datamat_unit.py")
+        
+        elif test_name == "datamat_private":
+            return _run_pytest_module("test_datamat_private.py")
+        
+        elif test_name == "get_job_adapter":
+            return _run_pytest_module("test_get_job_adapter.py")
+        
+        elif test_name == "alerts_unit":
+            return _run_pytest_module("test_alerts_unit.py")
+        
+        elif test_name == "env_remaining":
+            return _run_pytest_module("test_env_remaining.py")
+        
+        elif test_name == "exceptions":
+            return _run_pytest_module("test_exceptions.py")
+        
+        elif test_name == "powerbi_unit":
+            return _run_pytest_module("test_powerbi_unit.py")
+        
+        elif test_name == "nightly":
+            return _run_pytest_module("test_nightly.py")
+        
+        elif test_name == "utils_core":
+            return _run_pytest_module("test_utils_core.py")
+        
+        elif test_name == "validate":
+            return _run_pytest_module("test_validate.py")
         
         elif test_name == "integration":
             from core.tests.test_integration import run_integration_tests
@@ -108,6 +160,22 @@ def run_all_tests(client_id: str) -> dict:
         ("status", "Verificação de Status do Token"),
         ("alerts", "Verificação de Envio de Alertas"),
         ("adapters", "Testes Unitários dos Adapters"),
+        ("preprocess", "Testes Unitários: Pré-processamento de Jobs"),
+        ("execute_job", "Testes Unitários: Execução de Jobs"),
+        ("env_unit", "Testes Unitários: Ambiente e Logs"),
+        ("parallel", "Testes Unitários: Execução Paralela"),
+        ("strategies", "Testes Unitários: DB Strategies (IODKU/Legacy/Procedure)"),
+        ("auth", "Testes Unitários: Auth Clients (OAuth2/ApiKey/BasicAuth)"),
+        ("datamat_unit", "Testes Unitários: DataMat (run_etl_job, procedures, logs)"),
+        ("datamat_private", "Testes Unitários: DataMat Pipeline Privado (E-T-L)"),
+        ("get_job_adapter", "Testes Unitários: Factory de Adapters"),
+        ("alerts_unit", "Testes Unitários: Alerts (Telegram/Email/Observer)"),
+        ("env_remaining", "Testes Unitários: load_global_env/load_tenant_env"),
+        ("exceptions", "Testes Unitários: Exceções Customizadas"),
+        ("powerbi_unit", "Testes Unitários: Power BI (Injector/Extractor)"),
+        ("nightly", "Testes Unitários: Master Nightly (tenants, duration)"),
+        ("utils_core", "Testes Unitários: Funções Utilitárias (normalize, get_db_engine)"),
+        ("validate", "Testes Unitários: Pré-validação de Tenants (validate)"),
         ("integration", "Testes de Integração (API/DB)"),
         ("complete", "Teste de Fluxo OAuth2 (Refresh/API)"),
         ("simulate", "Simulação de Extração (Adapter)")
@@ -150,7 +218,12 @@ def main():
     parser.add_argument("client_id", help="ID do cliente (ex: HASHTAG, LOJAJUNTOS)")
     parser.add_argument(
         "--test", 
-        choices=["status", "complete", "simulate", "alerts", "adapters", "integration", "atomic_rollback", "delete", "all"],
+        choices=["status", "complete", "simulate", "alerts", "adapters",
+                 "preprocess", "execute_job", "env_unit", "parallel", "strategies",
+                 "auth", "datamat_unit", "datamat_private", "get_job_adapter",
+                 "alerts_unit", "env_remaining", "exceptions", "powerbi_unit",
+                 "nightly", "utils_core", "validate",
+                 "integration", "atomic_rollback", "delete", "all"],
         default="all",
         help="Qual teste executar (padrão: all)"
     )

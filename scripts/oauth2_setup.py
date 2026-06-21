@@ -111,7 +111,7 @@ def main():
     # --- DEFINIÇÃO DO ARQUIVO (HASH) ---
     secrets_dir = ROOT_DIR / ".secrets"
     secrets_dir.mkdir(exist_ok=True)
-    cache_path = secrets_dir / f"bling_tokens_{cid}.json"
+    cache_path = secrets_dir / f"oauth2_tokens_{cid}.json"
 
     oauth = OAuth2Client(
         token_url=token_url, client_id=cid, client_secret=csec,

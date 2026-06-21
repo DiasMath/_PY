@@ -6,6 +6,7 @@ nightly_logs/
 !nightly_logs/.gitkeep
 
 datamat.log
+*.log
 
 data/
 !data/.gitkeep

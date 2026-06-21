@@ -4,17 +4,20 @@ import time
 import requests
 import logging
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 # Importa as exceções padronizadas
 from core.errors.exceptions import AuthenticationError, ConfigurationError
+from core.auth.base import BaseAuthClient
 
 log = logging.getLogger(__name__)
 
-class OAuth2Client:
+class OAuth2Client(BaseAuthClient):
     """
     Cliente genérico para fluxo Authorization Code (OAuth2).
     Gerencia troca de código, refresh automático e persistência de tokens em arquivo.
+
+    Herda de BaseAuthClient — implementa todos os métodos abstratos.
     """
 
     def __init__(
@@ -40,6 +43,70 @@ class OAuth2Client:
         # Validação básica
         if not self.client_id or not self.client_secret:
             raise ConfigurationError("OAuth2Client: client_id e client_secret são obrigatórios.")
+
+    def check_health(self) -> bool:
+        """
+        Valida se o token está acessível e não expirado.
+
+        Método ideal para pré-validação antes de iniciar um batch/job.
+        Não retorna o token — apenas verifica se está tudo ok.
+
+        Se o token expirou mas o refresh token é válido, renova automaticamente.
+        Se o refresh token também expirou, levanta AuthenticationError.
+
+        Returns:
+            True se o token é válido (access token existe e não expirou).
+
+        Raises:
+            AuthenticationError: Se o token não existe, expirou sem refresh token,
+                                 ou o refresh token está inválido/expirado.
+
+        Exemplo de uso:
+            client = OAuth2Client(...)
+            try:
+                client.check_health()
+                log.info("Token OK")
+            except AuthenticationError as e:
+                log.error(f"Token inválido: {e}")
+        """
+        tokens = self._load_tokens()
+        
+        if not tokens:
+            raise AuthenticationError(
+                f"Nenhum token encontrado em {self.cache_path}. "
+                f"Realize o fluxo de autorização manual."
+            )
+        
+        expires_at = tokens.get("expires_at", 0)
+        now = time.time()
+        remaining_seconds = expires_at - now
+        
+        # Log informativo sobre o estado do token
+        if remaining_seconds > self.expiry_buffer:
+            # Token ainda válido
+            remaining_minutes = int(remaining_seconds / 60)
+            log.info(
+                f"🔑 Token válido. Expira em {remaining_minutes} minutos "
+                f"({self.cache_path.name})."
+            )
+        elif remaining_seconds > 0:
+            # Token está no buffer de expiração (será renovado por ensure_access_token)
+            remaining_minutes = int(remaining_seconds / 60)
+            log.info(
+                f"⏰ Token expira em {remaining_minutes} minutos. "
+                f"Renovando automaticamente..."
+            )
+        else:
+            # Token já expirou
+            expired_minutes = int(abs(remaining_seconds) / 60)
+            log.warning(
+                f"⚠️ Token expirado há {expired_minutes} minutos. "
+                f"Tentando refresh..."
+            )
+        
+        # Delega a validação/renovação para ensure_access_token
+        self.ensure_access_token()
+        return True
 
     def ensure_access_token(self) -> str:
         """

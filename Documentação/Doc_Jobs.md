@@ -95,12 +95,66 @@ full_load_config={
 O adaptador de APIs é o mais sensível da arquitetura devido a paginações, expiração de tokens e bloqueios por limites de tráfego (*Rate Limit*).
 
 * **`endpoint`** *(str)*: A rota alvo a partir da URL Base do sistema. Ex: `"pedidos/vendas"`.
-* **`auth`** *(dict)*: Dicionário padronizado com as regras de autenticação (OAuth2, Bearer Token). Ex: `BLING_OAUTH_CONFIG`.
+* **`auth`** *(dict)*: Dicionário padronizado com as regras de autenticação. O campo `kind` define o tipo — ver tabela abaixo.
 * **`paging`** *(dict)*: Mecanismo de paginação. Ex: `{"mode": "page", "page_param": "pagina", "size_param": "limite", "size": 100}`.
 * **`data_path`** *(str)*: O nó principal do JSON onde o array de registros se encontra. Se o JSON retorna `{"data": [{"id": 1}, {"id": 2}]}`, o data_path é `"data"`. Se vier na raiz, use `None`.
 * **`max_passes`** *(int, default=1)*: Número de tentativas completas. Útil para APIs com intermitência de rede.
 * **`delay_between_pages_ms`** *(int, opcional)*: Freio de mão para paginação. Insere `time.sleep()` em milissegundos entre as requisições de páginas.
 * **`requests_per_minute`** *(int)*: O limitador (*Rate Limit*) principal. Se configurado como `180`, o orquestrador fará o bloqueio rítmico, prevenindo o temido erro HTTP 429 (Too Many Requests).
+
+### 🔑 Tipos de Autenticação Suportados
+
+O campo `kind` do dict `auth` define qual mecanismo é usado. A factory cria o client correto automaticamente.
+
+| `kind` | Descrição | Campos obrigatórios |
+|--------|-----------|---------------------|
+| `oauth2_generic` | OAuth2 Authorization Code (Bling, Tiny) | `client_id_env`, `client_secret_env`, `token_url_env`, `redirect_uri_env` |
+| `api_key` | API Key estática (header ou query) | `key_env` |
+| `basic_auth` | HTTP Basic Authentication | `username_env`, `password_env` |
+| `service_account` | Google Service Account | `credentials_path` (tratado pelos Google adapters) |
+| `none` | Sem autenticação | — |
+
+#### Exemplo: OAuth2
+```python
+auth={
+    "kind": "oauth2_generic",
+    "client_id_env": "OAUTH_CLIENT_ID",
+    "client_secret_env": "OAUTH_CLIENT_SECRET",
+    "token_url_env": "OAUTH_TOKEN_URL",
+    "redirect_uri_env": "OAUTH_REDIRECT_URI"
+}
+```
+
+#### Exemplo: API Key (header)
+```python
+auth={
+    "kind": "api_key",
+    "key_env": "MINHA_API_KEY",
+    "header_name": "X-API-Key",
+    "send_as": "header"
+}
+```
+
+#### Exemplo: API Key (query string)
+```python
+auth={
+    "kind": "api_key",
+    "key_env": "MINHA_API_KEY",
+    "send_as": "query",
+    "header_name": "api_key"
+}
+```
+
+#### Exemplo: Basic Auth
+```python
+auth={
+    "kind": "basic_auth",
+    "username_env": "API_USERNAME",
+    "password_env": "API_PASSWORD"
+}
+```
+
+> **Nota:** Para mais detalhes sobre cada tipo, veja `Doc_Auth.md`.
 
 ### 🔍 Destaque Especial: Enriquecimento de Dados (*Enrichment by ID*)
 
@@ -170,7 +224,13 @@ Job(
     db_name="DB_STG_NAME",
     table="tbSTG_BLING_PedidoItem",
     endpoint="pedidos/vendas",
-    auth=BLING_OAUTH_CONFIG,
+    auth={
+        "kind": "oauth2_generic",
+        "client_id_env": "OAUTH_CLIENT_ID",
+        "client_secret_env": "OAUTH_CLIENT_SECRET",
+        "token_url_env": "OAUTH_TOKEN_URL",
+        "redirect_uri_env": "OAUTH_REDIRECT_URI"
+    },
     
     # Paginação e Navegação no JSON
     paging={"mode": "page", "page_param": "pagina", "size_param": "limite", "size": 100},
@@ -193,7 +253,76 @@ Job(
 )
 ```
 
-### Exemplo 2: Carga Full com Formato de Data Personalizado
+### Exemplo 2: API com API Key (Header)
+*Conexão com API interna que usa API Key no header.*
+
+```python
+Job(
+    name="Carga STG API Interna Clientes",
+    type="api",
+    map_id="map_api_interna_clientes",
+    db_name="DB_STG_NAME",
+    table="tbSTG_API_Clientes",
+    endpoint="clientes",
+    auth={
+        "kind": "api_key",
+        "key_env": "API_INTERNA_KEY",
+        "header_name": "X-API-Key",
+        "send_as": "header"
+    },
+    paging={"mode": "page", "page_param": "page", "size_param": "per_page", "size": 50},
+    data_path="data",
+    requests_per_minute=60,
+    truncate=True
+)
+```
+
+### Exemplo 3: API com API Key (Query String)
+*API que recebe a chave via parâmetro na URL.*
+
+```python
+Job(
+    name="Carga STG API Publica Produtos",
+    type="api",
+    map_id="map_api_publica_produtos",
+    db_name="DB_STG_NAME",
+    table="tbSTG_API_Produtos",
+    endpoint="produtos",
+    auth={
+        "kind": "api_key",
+        "key_env": "API_PUBLICA_KEY",
+        "send_as": "query",
+        "header_name": "api_key"
+    },
+    data_path="results",
+    requests_per_minute=30,
+    truncate=True
+)
+```
+
+### Exemplo 4: API com Basic Auth
+*Conexão com API legada que usa Basic Authentication.*
+
+```python
+Job(
+    name="Carga STG API Legada Estoque",
+    type="api",
+    map_id="map_api_legada_estoque",
+    db_name="DB_STG_NAME",
+    table="tbSTG_API_Estoque",
+    endpoint="estoque/produtos",
+    auth={
+        "kind": "basic_auth",
+        "username_env": "API_LEGADA_USER",
+        "password_env": "API_LEGADA_PASS"
+    },
+    data_path="items",
+    requests_per_minute=100,
+    truncate=True
+)
+```
+
+### Exemplo 5: Carga Full com Formato de Data Personalizado
 *Carrega dados de anos anteriores usando formato brasileiro de data.*
 
 ```python
@@ -204,7 +333,13 @@ Job(
     db_name="DB_STG_NAME",
     table="tbSTG_BLING_NotasFiscais",
     endpoint="notas_fiscais",
-    auth=BLING_OAUTH_CONFIG,
+    auth={
+        "kind": "oauth2_generic",
+        "client_id_env": "OAUTH_CLIENT_ID",
+        "client_secret_env": "OAUTH_CLIENT_SECRET",
+        "token_url_env": "OAUTH_TOKEN_URL",
+        "redirect_uri_env": "OAUTH_REDIRECT_URI"
+    },
     paging={"mode": "page", "page_param": "pagina", "size_param": "limite", "size": 100},
     data_path="data",
     truncate=True,
@@ -221,7 +356,7 @@ Job(
 )
 ```
 
-### Exemplo 3: O Roteador Transparente do Google Drive
+### Exemplo 6: O Roteador Transparente do Google Drive
 Faz download seguro de um arquivo de fechamento financeiro, salva na pasta de staging local e processa os dados com a resiliência do FileAdapter.
 
 ```Python

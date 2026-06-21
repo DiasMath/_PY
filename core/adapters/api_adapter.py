@@ -12,8 +12,8 @@ import itertools
 import requests
 import pandas as pd
 
-from core.errors.exceptions import DataExtractionError
-from core.auth.oauth2_client import OAuth2Client
+from core.errors.exceptions import DataExtractionError, ConfigurationError
+from core.auth.base import BaseAuthClient
 
 log = logging.getLogger(__name__)
 
@@ -98,9 +98,11 @@ class APISourceAdapter:
         self.full_endpoint_url = f"{self._base_url}/{endpoint.lstrip('/')}"
 
         self._auth_config = auth or {}
-        self._oauth_client: OAuth2Client | None = None
-        if self._auth_config.get("kind") == "oauth2_generic":
-            self._oauth_client = self._setup_oauth_client()
+        self._auth_client: BaseAuthClient | None = None
+        # Cria o client de auth se o kind não é "none" ou vazio
+        # Qualquer auth type (oauth2, api_key, basic_auth, etc.) é suportado
+        if self._auth_config.get("kind") not in (None, "none"):
+            self._auth_client = self._setup_auth_client()
         
         self._main_rate_limiter = _RateLimiter(requests_per_minute)
         rpm_enrich = enrichment_requests_per_minute or requests_per_minute
@@ -110,43 +112,74 @@ class APISourceAdapter:
         self._concurrent_requests = int(os.getenv("API_CONCURRENT_REQUESTS", "3"))
         self._enrich_semaphore = BoundedSemaphore(self._concurrent_requests)
 
-    def _setup_oauth_client(self) -> OAuth2Client:
-        log.info("Configurando cliente OAuth2 para o APIAdapter...")
-        config = self._auth_config
-        client_id_var = config.get("client_id_env", "OAUTH_CLIENT_ID")
-        client_id = os.getenv(client_id_var)
-        if not client_id:
-             raise ValueError(f"Variável de ambiente '{client_id_var}' não definida para OAuth2.")
-        token_cache_path = f".secrets/bling_tokens_{client_id}.json"
-        return OAuth2Client(
-            token_url=os.getenv(config.get("token_url_env", "OAUTH_TOKEN_URL")),
-            client_id=client_id,
-            client_secret=os.getenv(config.get("client_secret_env", "OAUTH_CLIENT_SECRET")),
-            redirect_uri=os.getenv(config.get("redirect_uri_env", "OAUTH_REDIRECT_URI")),
-            scope=os.getenv(config.get("scope_env", "OAUTH_SCOPE")),
-            cache_path=token_cache_path
-        )
+    def _setup_auth_client(self) -> BaseAuthClient:
+        """
+        Configura o cliente de autenticação para este adapter.
+        Delega toda a lógica de criação para a factory centralizada,
+        que é o ÚNICO lugar que conhece a estrutura do auth config dict.
+        
+        Suporta qualquer auth type: oauth2_generic, api_key, basic_auth, etc.
+        """
+        from core.auth.factory import create_auth_client
+        kind = self._auth_config.get("kind", "none")
+        log.info(f"Configurando cliente de auth '{kind}' para o APIAdapter...")
+        client = create_auth_client(self._auth_config)
+        if not client:
+            raise ConfigurationError(
+                f"Auth config resultou em client None. "
+                f"Verifique se kind='{kind}' está configurado corretamente."
+            )
+        return client
 
     def _get_headers(self) -> Dict[str, str]:
+        """
+        Retorna os headers HTTP para a requisição.
+        
+        Suporta qualquer auth type:
+        - OAuth2/Bearer: usa Bearer token padrão
+        - API Key: usa headers customizados do client
+        - Basic Auth: usa Authorization: Basic {token}
+        """
         headers = {"Accept": "application/json"}
-        kind = self._auth_config.get("kind", "none")
-        if kind == "oauth2_generic":
-            if not self._oauth_client:
-                raise RuntimeError("Cliente OAuth2 foi configurado mas não inicializado.")
-            access_token = self._oauth_client.ensure_access_token()
-            headers["Authorization"] = f"Bearer {access_token}"
+        
+        if self._auth_client:
+            # Tenta obter headers customizados do client (ex: API Key, Basic Auth)
+            custom_headers = self._auth_client.get_auth_headers()
+            if custom_headers:
+                headers.update(custom_headers)
+            else:
+                # Padrão: usa Bearer token
+                access_token = self._auth_client.ensure_access_token()
+                headers["Authorization"] = f"Bearer {access_token}"
+        
         return headers
 
     def _make_request(self, url: str, params: Dict, rate_limiter: _RateLimiter) -> requests.Response:
+        """
+        Executa uma requisição HTTP com retry e tratamento de 401.
+        
+        Se receber 401 e o client de auth suportar refresh, tenta renovar
+        o token e refazer a requisição uma vez.
+        """
         last_exc = None
         for i in range(self._max_retries):
             rate_limiter.wait()
             try:
-                response = self._http_get(url, headers=self._get_headers(), params=params, timeout=self._timeout)
-                if response.status_code == 401 and self._oauth_client:
-                    log.warning("Recebido status 401. Forçando refresh do token e tentando novamente...")
-                    self._oauth_client.refresh()
-                    response = self._http_get(url, headers=self._get_headers(), params=params, timeout=self._timeout)
+                # Injeta params de auth via query string se o client suportar
+                effective_params = params.copy()
+                if self._auth_client:
+                    auth_params = self._auth_client.get_auth_params()
+                    if auth_params:
+                        effective_params.update(auth_params)
+                
+                response = self._http_get(url, headers=self._get_headers(), params=effective_params, timeout=self._timeout)
+                
+                # Retry em 401: tenta refresh se o client suportar
+                if response.status_code == 401 and self._auth_client:
+                    if hasattr(self._auth_client, 'refresh') and self._auth_client.refresh():
+                        log.warning("Recebido status 401. Token renovado. Tentando novamente...")
+                        response = self._http_get(url, headers=self._get_headers(), params=effective_params, timeout=self._timeout)
+                
                 response.raise_for_status()
                 return response
             except requests.exceptions.RequestException as e:

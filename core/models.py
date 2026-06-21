@@ -61,6 +61,13 @@ class Job:
     delete_insert: bool = False  
         # Se True, executa um DELETE total antes do INSERT (pode fazer rollback, mais seguro que TRUNCATE).
 
+    parallel: bool = False
+        # Se True, este job pode rodar em paralelo com outros jobs que também tenham parallel=True.
+        # Suportado APENAS para type='file' ou type='db', pois não possuem rate limit externo.
+        # Jobs tipo 'api' e 'google' NÃO devem ser paralelizados (rate limit / quota).
+        # O número máximo de workers paralelos é controlado por WORKERS_PER_CLIENT no .env.
+        # Se parallel=True em job de tipo inválido, o job roda em sequência com warning no log.
+
     # ==========================================
     # 4. ESPECÍFICOS: APIs REST (Ex: Bling)
     # ==========================================

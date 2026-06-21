@@ -160,6 +160,16 @@ class PowerBIModelModifier:
         existing_measures = target_table["measures"]
         existing_map = {m["name"]: idx for idx, m in enumerate(existing_measures)}
 
+        # Função auxiliar inteligente para limpar e normalizar dados antes de comparar
+        def _normalizar_texto(valor):
+            if isinstance(valor, list):
+                # Se for uma lista (como o Power BI gosta de salvar), converte para texto
+                valor = "\n".join(str(v) for v in valor)
+            if valor is None:
+                return ""
+            # Padroniza quebras de linha do Windows e limpa espaços soltos nas pontas
+            return str(valor).replace("\r\n", "\n").strip()
+
         for new_measure in processed_measures:
             measure_name = new_measure["name"]
             
@@ -173,7 +183,23 @@ class PowerBIModelModifier:
                 
                 # Campos monitorizados para disparar o Update
                 campos_comparacao = ["expression", "formatString", "displayFolder", "description", "isHidden"]
-                is_identical = all(new_measure.get(c, "") == current_measure.get(c, "") for c in campos_comparacao)
+                is_identical = True
+                
+                for campo in campos_comparacao:
+                    if campo == "isHidden":
+                        # Trata o campo oculto (booleano) evitando erros se estiver ausente
+                        val_new = bool(new_measure.get(campo, False))
+                        val_curr = bool(current_measure.get(campo, False))
+                        if val_new != val_curr:
+                            is_identical = False
+                            break
+                    else:
+                        # Compara os textos aplicando o nosso "filtro de limpeza"
+                        val_new = _normalizar_texto(new_measure.get(campo))
+                        val_curr = _normalizar_texto(current_measure.get(campo))
+                        if val_new != val_curr:
+                            is_identical = False
+                            break
                 
                 if is_identical:
                     skip_count += 1

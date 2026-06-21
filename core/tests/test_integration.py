@@ -146,7 +146,7 @@ def test_api_pagination() -> bool:
     }
     
     client_id = os.getenv("OAUTH_CLIENT_ID", os.getenv("BLING_CLIENT_ID"))
-    token_file = f".secrets/bling_tokens_{client_id}.json"
+    token_file = f".secrets/oauth2_tokens_{client_id}.json"
     
     print(f"   -> Endpoint: {endpoint}")
     print(f"   -> Data path: {data_path}")
@@ -405,6 +405,10 @@ def test_rate_limiting() -> bool:
     try:
         limiter = _RateLimiter(requests_per_minute=60)
         
+        # 1ª chamada: deve ser imediata (sem espera)
+        limiter.wait()
+        
+        # 2ª chamada: deve esperar ~1 segundo (60 RPM = 1 req/seg)
         start = time.time()
         limiter.wait()
         elapsed = time.time() - start
@@ -415,7 +419,7 @@ def test_rate_limiting() -> bool:
             return True
         else:
             print(f"   ⚠️ AVISO: Delay menor que esperado ({elapsed:.2f}s)")
-            return True
+            return False
             
     except Exception as e:
         print(f"   ❌ FALHA: {str(e)}")

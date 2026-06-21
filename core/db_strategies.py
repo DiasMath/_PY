@@ -148,7 +148,7 @@ class MySQLStrategy(DbStrategy):
         # 2. Executa INSERT (dos novos)
         insert_sql = self._build_mysql_insert_statement(target_table, temp_table_name, key_cols, list(df.columns), schema)
 
-        log.debug(f"[{target_table}] LEGACY UPDATE SQL:\n{update_sql}")
+        log.debug(f"[{target_table}] LEGACY INSERT SQL:\n{insert_sql}")
 
         result_insert = conn.execute(text(insert_sql))
         

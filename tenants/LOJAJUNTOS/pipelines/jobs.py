@@ -10,9 +10,10 @@ from core.models import Job
 # idealmente em paralelo.
 
 # Centraliza a configuração de autenticação OAuth2 do Bling UMA VEZ.
+# O caminho do cache de tokens é gerenciado automaticamente pela auth factory
+# usando o client_id, não é necessário definir aqui.
 BLING_OAUTH_CONFIG: Dict[str, Any] = {
     "kind": "oauth2_generic",
-    "token_cache": f".secrets/bling_tokens_{os.getenv('CLIENT_ID')}.json",
     "token_url_env": "OAUTH_TOKEN_URL",
     "client_id_env": "OAUTH_CLIENT_ID",
     "client_secret_env": "OAUTH_CLIENT_SECRET",

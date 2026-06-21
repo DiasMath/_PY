@@ -15,7 +15,7 @@ def check_token_status(client_id: str):
         return
 
     # Caminho padrão do arquivo de tokens
-    token_path = Path(f".secrets/bling_tokens_{real_client_id}.json")
+    token_path = Path(f".secrets/oauth2_tokens_{real_client_id}.json")
     
     print(f"   -> Procurando arquivo: {token_path}")
     

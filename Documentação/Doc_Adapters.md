@@ -103,7 +103,7 @@ Use o adapter de API quando os dados estiverem em:
 |-----------|-----|-------------|-----------|
 | `endpoint` | str | Sim | Rota da API (ex: `pedidos/vendas`) |
 | `base_url_env_var` | str | Não | Variável .env com URL base (padrão: API_BASE_URL) |
-| `auth` | dict | Não | Configuração OAuth2 |
+| `auth` | dict | Não | Configuração de autenticação (OAuth2, API Key, Basic Auth) — ver seção 3.5 |
 | `paging` | dict | Não | Configuração de paginação |
 | `params` | dict | Não | Parâmetros fixos da requisição |
 | `param_matrix` | dict | Não | Múltiplas requisições cruzando os parâmetros (ex: por situação) |
@@ -148,7 +148,7 @@ Job(
 ### 3.4 Exemplo Completo em Jobs
 
 ```python
-# jobs.py - Carga de API com paginação
+# jobs.py - Carga de API com paginação e OAuth2
 Job(
     name="Carga STG Bling Pedidos",
     map_id="map_bling_pedidos",
@@ -158,9 +158,10 @@ Job(
     endpoint="pedidos/vendas",
     auth={
         "kind": "oauth2_generic",
-        "token_cache": ".secrets/bling_tokens.json",
         "client_id_env": "OAUTH_CLIENT_ID",
-        "client_secret_env": "OAUTH_CLIENT_SECRET"
+        "client_secret_env": "OAUTH_CLIENT_SECRET",
+        "token_url_env": "OAUTH_TOKEN_URL",
+        "redirect_uri_env": "OAUTH_REDIRECT_URI"
     },
     paging={
         "mode": "page",
@@ -176,6 +177,57 @@ Job(
     truncate=True
 )
 ```
+
+### 3.5 Autenticação no API Adapter
+
+O adapter suporta **3 tipos de autenticação** através do dict `auth`:
+
+#### OAuth2 Generic
+```python
+auth={
+    "kind": "oauth2_generic",
+    "client_id_env": "OAUTH_CLIENT_ID",
+    "client_secret_env": "OAUTH_CLIENT_SECRET",
+    "token_url_env": "OAUTH_TOKEN_URL",
+    "redirect_uri_env": "OAUTH_REDIRECT_URI"
+}
+```
+
+#### API Key (via header)
+```python
+auth={
+    "kind": "api_key",
+    "key_env": "MINHA_API_KEY",
+    "header_name": "X-API-Key",    # Opcional
+    "send_as": "header"            # Padrão
+}
+```
+
+#### API Key (via query string)
+```python
+auth={
+    "kind": "api_key",
+    "key_env": "MINHA_API_KEY",
+    "send_as": "query",
+    "header_name": "api_key"       # Nome do parâmetro na query
+}
+```
+
+#### Basic Auth
+```python
+auth={
+    "kind": "basic_auth",
+    "username_env": "API_USERNAME",
+    "password_env": "API_PASSWORD"
+}
+```
+
+#### Sem autenticação
+```python
+auth=None  # ou omitir o parâmetro
+```
+
+> **Nota:** A factory cria o client correto baseado no campo `kind`. Para mais detalhes, veja `Doc_Auth.md`.
 
 ---
 
@@ -341,8 +393,10 @@ FileNotFoundError: [Errno 2] No such file or directory
 ```
 AuthenticationError: 401 - Unauthorized
 ```
-- Verifique tokens OAuth2
-- Execute fluxo de autenticação: `python -m core.tests.run_tests <client> --test complete`
+- Verifique se o tipo de auth no dict `auth` está correto (`kind`)
+- Para OAuth2: execute `python -m core.tests.run_tests <client> --test complete`
+- Para API Key: verifique se a variável de ambiente está definida no `.env`
+- Para Basic Auth: verifique username e password no `.env`
 
 ### Rate limit excedido
 ```
@@ -369,6 +423,8 @@ IntegrityError: Duplicate entry 'x' for key 'PRIMARY'
 | **Param Matrix** | Lista de parâmetros para múltiplas requisições |
 | **Service Account** | Autenticação de máquina (sem usuário) |
 | **Paging** | Paginação de resultados |
+| **Auth Factory** | Módulo que cria o client de auth correto baseado no `kind` |
+| **check_health()** | Pré-validação de token/chave antes do batch |
 
 ---
 
