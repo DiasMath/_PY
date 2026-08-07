@@ -10,6 +10,7 @@ import sys
 import time
 import logging
 import os
+import json
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,9 +22,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
 # --- IMPORTS ---
-from core.main import run_tenant_pipeline
+from core.main import run_tenant_pipeline, get_db_engine
 from core.alerts import send_telegram_text
 from core.env import load_global_env, cleanup_old_logs
+from core.execution_logger import ExecutionLogger
 
 # --- CONFIGURAÇÃO DE LOG ---
 log_dir = ROOT_DIR / "nightly_logs"
@@ -63,10 +65,13 @@ def _process_tenant(tenant_id: str) -> dict:
     o tenant (config, auth, DB, API). Se falhar, o tenant é pulado.
 
     Returns:
-        Dict com resultado do tenant: {tenant_id, rows, details, proc_names, failed_jobs, error, duration, status}
+        Dict com resultado do tenant: {tenant_id, rows, details, proc_names, failed_jobs, error, duration, status, gateway_status}
         status pode ser: "OK", "SKIP", "ERROR"
     """
     tenant_start = time.time()
+    execution_id = None
+    execution_logger = None
+    
     try:
         # --- Pré-validação automática ---
         from core.validate import TenantValidator
@@ -88,11 +93,65 @@ def _process_tenant(tenant_id: str) -> dict:
                 "error": f"Validate falhou: {'; '.join(failed_names)}",
                 "duration": duration,
                 "status": "SKIP",
+                "gateway_status": "NOT_CHECKED",
             }
+
+        # --- Inicializa ExecutionLogger ---
+        try:
+            engine = get_db_engine()
+            execution_logger = ExecutionLogger(engine)
+            execution_id = execution_logger.start_execution(tenant_id)
+        except Exception as e:
+            log.warning(f"⚠️ Não foi possível inicializar ExecutionLogger para {tenant_id}: {e}")
+
+        # --- Lê config do tenant para Power BI ---
+        powerbi_config = None
+        workspace_id = os.getenv("PBI_WORKSPACE_ID")
+        dataset_id = os.getenv("PBI_DATASET_ID")
+        if workspace_id and dataset_id:
+            powerbi_config = {"workspace_id": workspace_id, "dataset_id": dataset_id}
+            log.info(f"📊 Configuração Power BI encontrada para {tenant_id}")
 
         # --- Execução do pipeline ---
         rows, details, proc_names, failed_jobs = run_tenant_pipeline(tenant_id)
         duration = time.time() - tenant_start
+        
+        # --- Calcula métricas ---
+        qtd_jobs_executados = len(details) if isinstance(details, (list, tuple)) else 0
+        qtd_jobs_sucesso = sum(1 for item in details if isinstance(item, (list, tuple)) and len(item) >= 2 and (item[1] >= 0 or item[2] >= 0)) if isinstance(details, (list, tuple)) else 0
+        qtd_jobs_falha = len(failed_jobs) if failed_jobs else 0
+        qtd_procs = len(proc_names) if proc_names else 0
+        
+        # Determina status baseado nas métricas
+        if rows == -1:
+            pipeline_status = "ERROR"
+        elif qtd_jobs_falha > 0:
+            pipeline_status = "PARTIAL"
+        else:
+            pipeline_status = "OK"
+        
+        # --- Gateway Power BI: marca como PENDENTE (verificado às 22:30) ---
+        gateway_status = "PENDING"
+        if execution_logger and execution_id:
+            try:
+                execution_logger.update_gateway_status(execution_id, "PENDING")
+            except Exception as e:
+                log.warning(f"⚠️ Erro ao atualizar gateway para {tenant_id}: {e}")
+        
+        # --- Finaliza log de execução ---
+        if execution_logger and execution_id:
+            try:
+                metrics = {
+                    "qtd_jobs_executados": qtd_jobs_executados,
+                    "qtd_jobs_sucesso": qtd_jobs_sucesso,
+                    "qtd_jobs_falha": qtd_jobs_falha,
+                    "qtd_procedures_executadas": qtd_procs,
+                    "mensagem": None if pipeline_status == "OK" else str(failed_jobs[0]["error"]) if failed_jobs else None,
+                }
+                execution_logger.finish_execution(execution_id, pipeline_status, metrics)
+            except Exception as e:
+                log.warning(f"⚠️ Erro ao finalizar ExecutionLogger para {tenant_id}: {e}")
+        
         return {
             "tenant_id": tenant_id,
             "rows": rows,
@@ -101,10 +160,19 @@ def _process_tenant(tenant_id: str) -> dict:
             "failed_jobs": failed_jobs,
             "error": None,
             "duration": duration,
-            "status": "OK",
+            "status": pipeline_status,
+            "gateway_status": gateway_status,
         }
     except Exception as e:
         duration = time.time() - tenant_start
+        
+        # Tenta finalizar log mesmo em caso de erro
+        if execution_logger and execution_id:
+            try:
+                execution_logger.finish_execution(execution_id, "ERROR", {"mensagem": str(e)})
+            except Exception:
+                pass
+        
         return {
             "tenant_id": tenant_id,
             "rows": -1,
@@ -114,6 +182,7 @@ def _process_tenant(tenant_id: str) -> dict:
             "error": str(e),
             "duration": duration,
             "status": "ERROR",
+            "gateway_status": "NOT_CHECKED",
         }
 
 
@@ -144,6 +213,129 @@ def get_target_tenants() -> list:
 
 def format_duration(seconds):
     return str(timedelta(seconds=int(seconds)))
+
+
+def _format_gateway_status(status: str) -> str:
+    """
+    Formata o status do gateway para exibição no relatório.
+    
+    Args:
+        status: Status do gateway ('OK', 'FAILED', 'NOT_CHECKED', etc.)
+        
+    Returns:
+        String formatada com emoji.
+    """
+    status_map = {
+        "OK": "✅ OK",
+        "FAILED": "❌ Falhou",
+        "PENDING": "⏳ Aguardando",
+        "NOT_CHECKED": "⏭️ Não verificado",
+        "NOT_CONFIGURED": "⚙️ Não configurado",
+        "API_ERROR": "⚠️ Erro na API",
+        "NO_REFRESH_HISTORY": "📭 Sem histórico",
+    }
+    return status_map.get(status, f"❓ {status}")
+
+
+def _find_execution_id(engine, tenant_id: str) -> int:
+    """
+    Busca o IdLogExecucao mais recente para o tenant na data de hoje.
+    
+    Args:
+        engine: Engine SQLAlchemy.
+        tenant_id: Identificador do tenant.
+        
+    Returns:
+        ID do registro, ou None se não encontrar.
+    """
+    from sqlalchemy import text
+    table = os.getenv("ETL_EXECUTION_LOG_TABLE", "tbInfra_LogCargaExecucao")
+    today = datetime.now().strftime("%Y-%m-%d")
+    
+    sql = text(f"""
+        SELECT IdLogExecucao FROM {table}
+        WHERE IdCliente = :tenant 
+          AND DATE(DataInicio) = :today
+        ORDER BY IdLogExecucao DESC
+        LIMIT 1
+    """)
+    
+    with engine.connect() as conn:
+        result = conn.execute(sql, {"tenant": tenant_id, "today": today})
+        row = result.fetchone()
+        return row[0] if row else None
+
+
+def _recheck_gateways(results: list) -> list:
+    """
+    Re-verifica gateway para todos os tenants e atualiza execution log.
+    
+    Chamado após sleep até 22:30 para obter o status correto do refresh.
+    
+    Args:
+        results: Lista de dicts com resultados dos tenants.
+                 Cada dict deve ter 'tenant_id' e 'gateway_status'.
+        
+    Returns:
+        Lista de results com gateway_status atualizado.
+    """
+    load_global_env()
+    
+    for r in results:
+        tenant_id = r["tenant_id"]
+        
+        # Carrega .env do tenant para ter DB_DW_NAME e PBI_WORKSPACE_ID/PBI_DATASET_ID
+        tenant_env = ROOT_DIR / "tenants" / tenant_id / "config" / ".env"
+        if tenant_env.exists():
+            load_dotenv(tenant_env, override=True)
+        
+        # Cria engine com o DB_DW_NAME do tenant
+        engine = get_db_engine()
+        logger = ExecutionLogger(engine)
+        
+        # Lê config do tenant do .env
+        powerbi_config = None
+        workspace_id = os.getenv("PBI_WORKSPACE_ID")
+        dataset_id = os.getenv("PBI_DATASET_ID")
+        if workspace_id and dataset_id:
+            powerbi_config = {"workspace_id": workspace_id, "dataset_id": dataset_id}
+        
+        # Re-verifica gateway
+        try:
+            gateway_status = logger.check_gateway_status(powerbi_config)
+            r["gateway_status"] = gateway_status
+            log.info(f"🔌 Gateway {tenant_id}: {gateway_status}")
+            
+            # Atualiza execution log
+            exec_id = _find_execution_id(engine, tenant_id)
+            if exec_id:
+                logger.update_gateway_status(exec_id, gateway_status)
+                log.info(f"📝 Execution log atualizado: IdLogExecucao={exec_id}")
+            else:
+                log.warning(f"⚠️ Execution log não encontrado para {tenant_id}")
+        except Exception as e:
+            log.warning(f"⚠️ Erro ao re-verificar gateway para {tenant_id}: {e}")
+            r["gateway_status"] = "API_ERROR"
+    
+    return results
+
+
+def _wait_until_2230():
+    """
+    Dorme até 22:30 do dia atual.
+    
+    Se já passou das 22:30, retorna imediatamente.
+    """
+    now = datetime.now()
+    target = now.replace(hour=22, minute=30, second=0, microsecond=0)
+    
+    if now < target:
+        sleep_seconds = (target - now).total_seconds()
+        hours = sleep_seconds / 3600
+        log.info(f"⏳ Aguardando até 22:30 para verificar gateway... ({hours:.1f}h)")
+        time.sleep(sleep_seconds)
+    else:
+        log.info("⏰ Já passou das 22:30, verificando gateway imediatamente.")
 
 
 def run_nightly_batch():
@@ -201,6 +393,12 @@ def run_nightly_batch():
     global_stats = {"success": 0, "failure": 0, "skipped": 0, "total_rows": 0}
     report_blocks = []
 
+    # --- ESPERA ATÉ 22:30 PARA VERIFICAR GATEWAY ---
+    _wait_until_2230()
+
+    # --- RE-VERIFICA GATEWAY PARA CADA TENANT ---
+    results = _recheck_gateways(results)
+
     # Ordena resultados pela ordem original dos tenants
     results_by_order = sorted(results, key=lambda r: tenants.index(r["tenant_id"]))
 
@@ -226,12 +424,17 @@ def run_nightly_batch():
             # --- CASO DE ERRO ---
             global_stats["failure"] += 1
             error_msg = r["error"] or "Erro desconhecido"
+            gateway_status = r.get("gateway_status", "NOT_CHECKED")
             log.error(f"❌ Falha em {tenant_id}: {error_msg}")
+            
+            # Formata status do gateway
+            gateway_str = _format_gateway_status(gateway_status)
             
             block = (
                 f"❌ *{tenant_id}* (Falha)\n"
                 f"⏱️ `{duration}`\n"
-                f"💀 _Erro: {error_msg}_"
+                f"💀 _Erro: {error_msg}_\n\n"
+                f"🔌 *Gateway Power BI:* {gateway_str}"
             )
             report_blocks.append(block)
 
@@ -239,6 +442,7 @@ def run_nightly_batch():
             # --- CASO DE SUCESSO ---
             global_stats["success"] += 1
             global_stats["total_rows"] += r["rows"]
+            gateway_status = r.get("gateway_status", "NOT_CHECKED")
             log.info(f"✅ Sucesso em {tenant_id}: {r['rows']} linhas")
 
             details = r["details"]
@@ -276,6 +480,9 @@ def run_nightly_batch():
                     failed_str += f"   ├─ `{f['job']}`: ❌ {f['error']}\n"
             else:
                 failed_str = "   (Nenhum)\n"
+            
+            # 4. STATUS DO GATEWAY
+            gateway_str = _format_gateway_status(gateway_status)
                 
             # === MONTAGEM DO BLOCO ===
             block = (
@@ -289,6 +496,7 @@ def run_nightly_batch():
                 f"{failed_str}"
                 f"\n🏗️ *Procedures (DW):*\n"
                 f"{procs_str}"
+                f"\n🔌 *Gateway Power BI:* {gateway_str}"
             )
             report_blocks.append(block)
 

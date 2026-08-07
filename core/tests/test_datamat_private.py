@@ -30,7 +30,7 @@ def _make_config(**overrides):
         "ingest_if_exists": "append",
         "ingest_chunksize": 2000,
         "ingest_method": "multi",
-        "etl_log_table": "tbInfra_LogCarga",
+        "etl_log_table": "tbInfra_LogCargaErros",
     }
     defaults.update(overrides)
     return DataMatConfig(**defaults)

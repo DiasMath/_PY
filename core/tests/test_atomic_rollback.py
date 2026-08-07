@@ -315,7 +315,7 @@ def run_atomic_rollback_test(continue_on_atomic: bool = True) -> dict:
         ingest_if_exists="append",
         ingest_chunksize=2000,
         ingest_method="multi",
-        etl_log_table=os.getenv("ETL_LOG_TABLE", "tbInfra_LogCarga")
+        etl_log_table=os.getenv("ETL_LOG_TABLE", "tbInfra_LogCargaErros")
     )
     datamat = DataMat(engine=engine, config=datamat_config)
     

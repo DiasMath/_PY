@@ -602,7 +602,7 @@ def _parallel_job_worker(
             ingest_if_exists=os.getenv("INGEST_IF_EXISTS", "append"),
             ingest_chunksize=int(os.getenv("INGEST_CHUNKSIZE", 2000)),
             ingest_method=os.getenv("INGEST_METHOD", "multi"),
-            etl_log_table=os.getenv("ETL_LOG_TABLE", "tbInfra_LogCarga"),
+            etl_log_table=os.getenv("ETL_LOG_TABLE", "tbInfra_LogCargaErros"),
         )
         datamat = DataMat(engine=engine, config=datamat_config)
 
@@ -807,7 +807,7 @@ def run_tenant_pipeline(
             ingest_if_exists=os.getenv("INGEST_IF_EXISTS", "append"),
             ingest_chunksize=int(os.getenv("INGEST_CHUNKSIZE", 2000)),
             ingest_method=os.getenv("INGEST_METHOD", "multi"),
-            etl_log_table=os.getenv("ETL_LOG_TABLE", "tbInfra_LogCarga"),
+            etl_log_table=os.getenv("ETL_LOG_TABLE", "tbInfra_LogCargaErros"),
         )
         datamat = DataMat(engine=engine, config=datamat_config)
 

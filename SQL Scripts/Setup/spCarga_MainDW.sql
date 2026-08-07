@@ -33,6 +33,7 @@ BEGIN
     START TRANSACTION;
 
         -- 			--- CARGA DE DIMENSÕES ---
+        CALL `DATAMAT_DW`.`spSetup_DimTempo`('CLIENTE_DW', '2020-01-01', '2035-12-31');
         CALL `BancoCliente_DW`.`spCarga_Dim`();
         CALL `BancoCliente_DW`.`spCarga_Dim`();
         

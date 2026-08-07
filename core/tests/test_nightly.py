@@ -1,16 +1,21 @@
 """
 Testes unitarios para core.master_nightly.
 
-Cobre: format_duration, _process_tenant.
+Cobre: format_duration, _process_tenant, _format_gateway_status,
+       _find_execution_id, _recheck_gateways, _wait_until_2230.
 (get_target_tenants depende de operacoes de Path complexas — testado via integration)
 """
 import os
+import json
 import pytest
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import Mock, patch, MagicMock, mock_open
 from pathlib import Path
-from datetime import timedelta
+from datetime import timedelta, datetime
 
-from core.master_nightly import format_duration, _process_tenant
+from core.master_nightly import (
+    format_duration, _process_tenant, _format_gateway_status,
+    _find_execution_id, _recheck_gateways, _wait_until_2230
+)
 
 
 # ============================================================================
@@ -66,9 +71,8 @@ class TestProcessTenant:
         mock_pipeline.return_value = (-1, {"error": "db fail"}, [], [])
         result = _process_tenant("FAIL_TENANT")
         assert result["rows"] == -1
-        assert result["error"] is None
         assert result["tenant_id"] == "FAIL_TENANT"
-        assert result["status"] == "OK"
+        assert result["status"] == "ERROR"
 
     @patch("core.master_nightly.run_tenant_pipeline")
     @patch("core.validate.TenantValidator")
@@ -95,3 +99,277 @@ class TestProcessTenant:
         assert result["rows"] == 0
         assert result["status"] == "SKIP"
         assert "Validate falhou" in result["error"]
+
+
+# ============================================================================
+# 3. _format_gateway_status
+# ============================================================================
+class TestFormatGatewayStatus:
+    """Testes para _format_gateway_status (funcao pura)."""
+
+    def test_ok(self):
+        assert _format_gateway_status("OK") == "✅ OK"
+
+    def test_failed(self):
+        assert _format_gateway_status("FAILED") == "❌ Falhou"
+
+    def test_not_checked(self):
+        assert _format_gateway_status("NOT_CHECKED") == "⏭️ Não verificado"
+
+    def test_pending(self):
+        assert _format_gateway_status("PENDING") == "⏳ Aguardando"
+
+    def test_not_configured(self):
+        assert _format_gateway_status("NOT_CONFIGURED") == "⚙️ Não configurado"
+
+    def test_api_error(self):
+        assert _format_gateway_status("API_ERROR") == "⚠️ Erro na API"
+
+    def test_no_refresh_history(self):
+        assert _format_gateway_status("NO_REFRESH_HISTORY") == "📭 Sem histórico"
+
+    def test_unknown_status(self):
+        assert _format_gateway_status("XPTO") == "❓ XPTO"
+
+
+# ============================================================================
+# 4. _process_tenant — ExecutionLogger integration
+# ============================================================================
+class TestProcessTenantExecutionLogger:
+    """Testes de integração do _process_tenant com ExecutionLogger."""
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.validate.TenantValidator")
+    def test_execution_logger_called(self, MockValidator, mock_pipeline, mock_engine, MockLogger):
+        mock_validator = MockValidator.return_value
+        mock_validator.run_all.return_value = [
+            Mock(name="env_files", passed=True, skipped=False),
+        ]
+        mock_pipeline.return_value = (50, [("Job1", 25, 10)], ["sp_carga"], [])
+        mock_logger = MockLogger.return_value
+        mock_logger.start_execution.return_value = 1
+        result = _process_tenant("TEST_TENANT")
+        mock_logger.start_execution.assert_called_once_with("TEST_TENANT")
+        mock_logger.finish_execution.assert_called_once()
+        mock_logger.update_gateway_status.assert_called_once_with(1, "PENDING")
+        assert result["gateway_status"] == "PENDING"
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.validate.TenantValidator")
+    def test_gateway_pending(self, MockValidator, mock_pipeline, mock_engine, MockLogger):
+        mock_validator = MockValidator.return_value
+        mock_validator.run_all.return_value = [
+            Mock(name="env_files", passed=True, skipped=False),
+        ]
+        mock_pipeline.return_value = (50, [("Job1", 25, 10)], ["sp_carga"], [])
+        mock_logger = MockLogger.return_value
+        mock_logger.start_execution.return_value = 1
+        result = _process_tenant("TENANT_GW")
+        assert result["gateway_status"] == "PENDING"
+        mock_logger.update_gateway_status.assert_called_once_with(1, "PENDING")
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.validate.TenantValidator")
+    def test_partial_status(self, MockValidator, mock_pipeline, mock_engine, MockLogger):
+        mock_validator = MockValidator.return_value
+        mock_validator.run_all.return_value = [
+            Mock(name="env_files", passed=True, skipped=False),
+        ]
+        mock_pipeline.return_value = (
+            100,
+            [("Job1", 50, 25), ("Job2", 25, 0)],
+            ["sp_carga"],
+            [{"name": "Job3", "error": "timeout"}]
+        )
+        mock_logger = MockLogger.return_value
+        mock_logger.start_execution.return_value = 1
+        result = _process_tenant("TENANT_PARTIAL")
+        assert result["status"] == "PARTIAL"
+        assert result["gateway_status"] == "PENDING"
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.validate.TenantValidator")
+    def test_config_json_reading(self, MockValidator, mock_pipeline, mock_engine, MockLogger):
+        mock_validator = MockValidator.return_value
+        mock_validator.run_all.return_value = [
+            Mock(name="env_files", passed=True, skipped=False),
+        ]
+        mock_pipeline.return_value = (50, [("Job1", 25, 10)], [], [])
+        mock_logger = MockLogger.return_value
+        mock_logger.start_execution.return_value = 1
+
+        with patch("core.master_nightly.os.getenv", side_effect=lambda k: {"PBI_WORKSPACE_ID": "ws1", "PBI_DATASET_ID": "ds1"}.get(k)):
+            result = _process_tenant("TENANT_CFG")
+
+        assert result["gateway_status"] == "PENDING"
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.validate.TenantValidator")
+    def test_execution_logger_init_failure(self, MockValidator, mock_pipeline, mock_engine, MockLogger):
+        """ExecutionLogger falha ao inicializar — pipeline continua."""
+        mock_validator = MockValidator.return_value
+        mock_validator.run_all.return_value = [
+            Mock(name="env_files", passed=True, skipped=False),
+        ]
+        mock_pipeline.return_value = (50, [("Job1", 25, 10)], [], [])
+        MockLogger.side_effect = RuntimeError("db down")
+        result = _process_tenant("TENANT_NO_LOGGER")
+        assert result["rows"] == 50
+        assert result["status"] == "OK"
+        assert result["gateway_status"] == "PENDING"
+
+
+# ============================================================================
+# 5. _find_execution_id
+# ============================================================================
+class TestFindExecutionId:
+    """Testes para _find_execution_id."""
+
+    def test_returns_id(self):
+        from sqlalchemy import create_engine, text
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE tbInfra_LogCargaExecucao (
+                    IdLogExecucao INTEGER PRIMARY KEY AUTOINCREMENT,
+                    IdCliente TEXT,
+                    DataInicio DATETIME
+                )
+            """))
+            today = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                text("INSERT INTO tbInfra_LogCargaExecucao (IdCliente, DataInicio) VALUES (:t, :d)"),
+                {"t": "TENANT_A", "d": today}
+            )
+        exec_id = _find_execution_id(engine, "TENANT_A")
+        assert exec_id is not None
+        assert exec_id > 0
+
+    def test_returns_none_when_not_found(self):
+        from sqlalchemy import create_engine, text
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE tbInfra_LogCargaExecucao (
+                    IdLogExecucao INTEGER PRIMARY KEY AUTOINCREMENT,
+                    IdCliente TEXT,
+                    DataInicio DATETIME
+                )
+            """))
+        exec_id = _find_execution_id(engine, "NONEXISTENT")
+        assert exec_id is None
+
+    def test_returns_latest_for_tenant(self):
+        from sqlalchemy import create_engine, text
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE tbInfra_LogCargaExecucao (
+                    IdLogExecucao INTEGER PRIMARY KEY AUTOINCREMENT,
+                    IdCliente TEXT,
+                    DataInicio DATETIME
+                )
+            """))
+            today = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                text("INSERT INTO tbInfra_LogCargaExecucao (IdCliente, DataInicio) VALUES (:t, :d)"),
+                {"t": "TENANT_X", "d": today}
+            )
+            conn.execute(
+                text("INSERT INTO tbInfra_LogCargaExecucao (IdCliente, DataInicio) VALUES (:t, :d)"),
+                {"t": "TENANT_X", "d": today}
+            )
+        exec_id = _find_execution_id(engine, "TENANT_X")
+        assert exec_id == 2
+
+
+# ============================================================================
+# 6. _recheck_gateways
+# ============================================================================
+class TestRecheckGateways:
+    """Testes para _recheck_gateways."""
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    def test_updates_gateway_status(self, mock_engine, MockLogger):
+        mock_logger = MockLogger.return_value
+        mock_logger.check_gateway_status.return_value = "OK"
+        results = [
+            {"tenant_id": "TENANT_A", "gateway_status": "NOT_CHECKED"},
+            {"tenant_id": "TENANT_B", "gateway_status": "NOT_CONFIGURED"},
+        ]
+        with patch("core.master_nightly._find_execution_id", return_value=1):
+            with patch("core.master_nightly.Path.exists", return_value=False):
+                updated = _recheck_gateways(results)
+        assert updated[0]["gateway_status"] == "OK"
+        assert updated[1]["gateway_status"] == "OK"
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    def test_handles_exception(self, mock_engine, MockLogger):
+        mock_logger = MockLogger.return_value
+        mock_logger.check_gateway_status.side_effect = RuntimeError("api down")
+        results = [
+            {"tenant_id": "TENANT_ERR", "gateway_status": "NOT_CHECKED"},
+        ]
+        with patch("core.master_nightly.Path.exists", return_value=False):
+            updated = _recheck_gateways(results)
+        assert updated[0]["gateway_status"] == "API_ERROR"
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    def test_reads_powerbi_config(self, mock_engine, MockLogger):
+        mock_logger = MockLogger.return_value
+        mock_logger.check_gateway_status.return_value = "OK"
+        results = [
+            {"tenant_id": "TENANT_CFG", "gateway_status": "NOT_CHECKED"},
+        ]
+        fake_config = {"powerbi": {"workspace_id": "ws1", "dataset_id": "ds1"}}
+        m = mock_open(read_data=json.dumps(fake_config))
+        with patch("builtins.open", m):
+            with patch("core.master_nightly.Path.exists", return_value=True):
+                with patch("core.master_nightly._find_execution_id", return_value=42):
+                    with patch("core.master_nightly.os.getenv", side_effect=lambda k: {"PBI_WORKSPACE_ID": "ws1", "PBI_DATASET_ID": "ds1"}.get(k)):
+                        updated = _recheck_gateways(results)
+        mock_logger.check_gateway_status.assert_called_once_with({"workspace_id": "ws1", "dataset_id": "ds1"})
+        mock_logger.update_gateway_status.assert_called_once_with(42, "OK")
+
+
+# ============================================================================
+# 7. _wait_until_2230
+# ============================================================================
+class TestWaitUntil2230:
+    """Testes para _wait_until_2230."""
+
+    @patch("core.master_nightly.time.sleep")
+    @patch("core.master_nightly.datetime")
+    def test_sleeps_until_2230(self, MockDatetime, mock_sleep):
+        # Simula 19:00
+        mock_now = datetime(2026, 7, 27, 19, 0, 0)
+        MockDatetime.now.return_value = mock_now
+        MockDatetime.side_effect = lambda *a, **kw: datetime(*a, **kw)
+        _wait_until_2230()
+        mock_sleep.assert_called_once()
+        slept = mock_sleep.call_args[0][0]
+        # 3h30m = 12600s
+        assert slept == pytest.approx(12600, abs=60)
+
+    @patch("core.master_nightly.time.sleep")
+    @patch("core.master_nightly.datetime")
+    def test_no_sleep_after_2230(self, MockDatetime, mock_sleep):
+        # Simula 23:00
+        mock_now = datetime(2026, 7, 27, 23, 0, 0)
+        MockDatetime.now.return_value = mock_now
+        MockDatetime.side_effect = lambda *a, **kw: datetime(*a, **kw)
+        _wait_until_2230()
+        mock_sleep.assert_not_called()

@@ -31,10 +31,21 @@ CREATE DEFINER=`dm_matheus`@`%` PROCEDURE `spSetup_DimTempo`(
 --   - Banco Central: DATAMAT_DW
 --   - Tabela Externa: DATAMAT_DW.tbAuxFeriados (Obrigatória para mapeamento de Feriados/Facultativos)
 --
--- EXEMPLO DE USO:
---   CALL DATAMAT_DW.spSetup_DimTempo('LOJA_DW', '2020-01-01', '2030-12-31');
---   CALL DATAMAT_DW.spSetup_DimTempo('OUTRO_CLIENTE_DW', '2020-01-01', '2030-12-31');
-========================================================================================================= */
+-- =========================================================================================================
+-- COMO EXECUTAR (EXEMPLO PRÁTICO):
+-- =========================================================================================================
+-- Você deve chamar (CALL) esta Procedure passando os 3 parâmetros estipulados. 
+-- Idealmente, isto deve ser colocado num Job diário (Event/Scheduler do MySQL ou via ferramenta de ETL 
+-- como Pentaho/Data Factory) após a atualização da tabela de feriados.
+--
+-- Exemplo de Execução Manual no Console SQL:
+--   CALL DATAMAT_DW.spSetup_DimTempo('LOJA_DW', '2020-01-01', '2035-12-31');
+--
+-- Onde:
+--   - 'LOJA_DW'    -> É o banco de dados/schema onde a tabela final tbDimTempo será criada.
+--   - '2020-01-01' -> É a data onde o seu calendário começa.
+--   - '2035-12-31' -> É o horizonte final do seu calendário.
+-- ========================================================================================================= */
 
     IN pNomeBanco VARCHAR(100), -- Nome do Banco Destino
     IN pDataInicio DATE, -- Data Inicio
@@ -48,6 +59,7 @@ BEGIN
     DECLARE v_old_sql_safe_updates INT;
     DECLARE vDataCorrente DATE;
     DECLARE vDataSegunda DATE; 
+    DECLARE vHoje DATE; 
     
     -- Handler de erro para garantir o ROLLBACK em caso de falha.
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
@@ -61,6 +73,7 @@ BEGIN
     SET @@SESSION.sql_safe_updates = 0;
     
     SET vDataCorrente = pDataInicio;
+    SET vHoje = CURRENT_DATE(); 
 
     SELECT CONCAT('Iniciando a geração da tbDimTempo para o banco: ', pNomeBanco) AS 'Status';
 
@@ -103,6 +116,10 @@ BEGIN
       `SemanaMesComercial` TINYINT NOT NULL,
       `AnoSemanaComercial` VARCHAR(8) NOT NULL,
 
+      `OffsetAno` INT NOT NULL,
+      `OffsetMes` INT NOT NULL,
+      `OffsetSemana` INT NOT NULL,
+
       `FlagFinalDeSemana` BOOLEAN NOT NULL,
       `FlagDiaUtil` BOOLEAN NOT NULL,
       `FlagFeriado` BOOLEAN NOT NULL DEFAULT FALSE,
@@ -125,10 +142,12 @@ BEGIN
             SemanaAno, SemanaMes, AnoSemana, DiaMes, DiaAno, DiaSemana, NomeDiaSemana, NomeDiaSemanaCurto, NomeDiaSemanaAbrev,
             AnoComercial, TrimestreAnoComercial, NomeTrimestreComercial, AnoTrimestreComercial, MesAnoComercial, 
             NomeMesComercial, NomeMesAbrevComercial, AnoMesComercial, SemanaAnoComercial, SemanaMesComercial, AnoSemanaComercial,
+            OffsetAno, OffsetMes, OffsetSemana,
             FlagFinalDeSemana, FlagDiaUtil, FlagFeriado, FlagFacultativo, FlagInicioDeMes, FlagFimDeMes
         ) VALUES (
             0, "1900-01-01", 0, 0, 'N/I', 'N/I', 0, 'N/I', 'N/I', 'N/I', 0, 0, 'N/I', 0, 0, 0, 'N/I', 'N/I', 'N/I',
             0, 0, 'N/I', 'N/I', 0, 'N/I', 'N/I', 'N/I', 0, 0, 'N/I',
+            -9999, -9999, -9999
             FALSE, FALSE, FALSE, FALSE, FALSE, FALSE
         );
 
@@ -142,6 +161,7 @@ BEGIN
                 SemanaAno, SemanaMes, AnoSemana, DiaMes, DiaAno, DiaSemana, NomeDiaSemana, NomeDiaSemanaCurto, NomeDiaSemanaAbrev,
                 AnoComercial, TrimestreAnoComercial, NomeTrimestreComercial, AnoTrimestreComercial, MesAnoComercial, 
                 NomeMesComercial, NomeMesAbrevComercial, AnoMesComercial, SemanaAnoComercial, SemanaMesComercial, AnoSemanaComercial,
+                OffsetAno, OffsetMes, OffsetSemana,
                 FlagFinalDeSemana, FlagDiaUtil, FlagFeriado, FlagFacultativo, FlagInicioDeMes, FlagFimDeMes
             ) VALUES (
                 YEAR(vDataCorrente) * 10000 + MONTH(vDataCorrente) * 100 + DAY(vDataCorrente),
@@ -150,8 +170,8 @@ BEGIN
                 CASE MONTH(vDataCorrente) WHEN 1 THEN 'Janeiro' WHEN 2 THEN 'Fevereiro' WHEN 3 THEN 'Março' WHEN 4 THEN 'Abril' WHEN 5 THEN 'Maio' WHEN 6 THEN 'Junho' WHEN 7 THEN 'Julho' WHEN 8 THEN 'Agosto' WHEN 9 THEN 'Setembro' WHEN 10 THEN 'Outubro' WHEN 11 THEN 'Novembro' WHEN 12 THEN 'Dezembro' END,
                 CASE MONTH(vDataCorrente) WHEN 1 THEN 'Jan' WHEN 2 THEN 'Fev' WHEN 3 THEN 'Mar' WHEN 4 THEN 'Abr' WHEN 5 THEN 'Mai' WHEN 6 THEN 'Jun' WHEN 7 THEN 'Jul' WHEN 8 THEN 'Ago' WHEN 9 THEN 'Set' WHEN 10 THEN 'Out' WHEN 11 THEN 'Nov' WHEN 12 THEN 'Dez' END,
                 DATE_FORMAT(vDataCorrente, '%Y-%m'), WEEKOFYEAR(vDataCorrente),
-                FLOOR((DAYOFMONTH(vDataCorrente) - 1 + WEEKDAY(DATE_FORMAT(vDataCorrente, '%Y-%m-01'))) / 7) + 1,
-                CONCAT(YEAR(vDataCorrente), '-S', LPAD(WEEKOFYEAR(vDataCorrente), 2, '0')), DAYOFMONTH(vDataCorrente), DAYOFYEAR(vDataCorrente),
+                ((DAYOFMONTH(vDataCorrente) - 1 + WEEKDAY(DATE_FORMAT(vDataCorrente, '%Y-%m-01'))) DIV 7) + 1,
+                CONCAT(LEFT(YEARWEEK(vDataCorrente, 3), 4), '-S', RIGHT(YEARWEEK(vDataCorrente, 3), 2)), DAYOFMONTH(vDataCorrente), DAYOFYEAR(vDataCorrente),
                 WEEKDAY(vDataCorrente) + 1,
                 CASE WEEKDAY(vDataCorrente) + 1 WHEN 1 THEN 'Segunda-feira' WHEN 2 THEN 'Terça-feira' WHEN 3 THEN 'Quarta-feira' WHEN 4 THEN 'Quinta-feira' WHEN 5 THEN 'Sexta-feira' WHEN 6 THEN 'Sábado' WHEN 7 THEN 'Domingo' END,
                 CASE WEEKDAY(vDataCorrente) + 1 WHEN 1 THEN 'Segunda' WHEN 2 THEN 'Terça' WHEN 3 THEN 'Quarta' WHEN 4 THEN 'Quinta' WHEN 5 THEN 'Sexta' WHEN 6 THEN 'Sábado' WHEN 7 THEN 'Domingo' END,
@@ -162,8 +182,12 @@ BEGIN
                 CASE MONTH(vDataSegunda) WHEN 1 THEN 'Janeiro' WHEN 2 THEN 'Fevereiro' WHEN 3 THEN 'Março' WHEN 4 THEN 'Abril' WHEN 5 THEN 'Maio' WHEN 6 THEN 'Junho' WHEN 7 THEN 'Julho' WHEN 8 THEN 'Agosto' WHEN 9 THEN 'Setembro' WHEN 10 THEN 'Outubro' WHEN 11 THEN 'Novembro' WHEN 12 THEN 'Dezembro' END,
                 CASE MONTH(vDataSegunda) WHEN 1 THEN 'Jan' WHEN 2 THEN 'Fev' WHEN 3 THEN 'Mar' WHEN 4 THEN 'Abr' WHEN 5 THEN 'Mai' WHEN 6 THEN 'Jun' WHEN 7 THEN 'Jul' WHEN 8 THEN 'Ago' WHEN 9 THEN 'Set' WHEN 10 THEN 'Out' WHEN 11 THEN 'Nov' WHEN 12 THEN 'Dez' END,
                 DATE_FORMAT(vDataSegunda, '%Y-%m'), WEEK(vDataSegunda, 1),
-                (WEEK(vDataSegunda, 1) - WEEK(DATE_FORMAT(vDataSegunda, '%Y-%m-01'), 1) + 1),
-                CONCAT(YEAR(vDataSegunda), '-S', LPAD(WEEK(vDataSegunda, 1), 2, '0')),
+                ((DAYOFMONTH(vDataSegunda) - 1) DIV 7) + 1,
+                CONCAT(LEFT(YEARWEEK(vDataSegunda, 1), 4), '-S', RIGHT(YEARWEEK(vDataSegunda, 1), 2)),
+                
+                (YEAR(vDataCorrente) - YEAR(vHoje)),
+                (YEAR(vDataCorrente) - YEAR(vHoje)) * 12 + (MONTH(vDataCorrente) - MONTH(vHoje)),
+                (DATEDIFF(vDataSegunda, DATE_ADD(vHoje, INTERVAL -WEEKDAY(vHoje) DAY)) DIV 7),
                 
                 IF((WEEKDAY(vDataCorrente) + 1) IN (6, 7), TRUE, FALSE), IF((WEEKDAY(vDataCorrente) + 1) IN (6, 7), FALSE, TRUE),
                 FALSE, FALSE, IF(DAYOFMONTH(vDataCorrente) = 1, TRUE, FALSE), IF(LAST_DAY(vDataCorrente) = vDataCorrente, TRUE, FALSE)
