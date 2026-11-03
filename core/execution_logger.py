@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 import time
 import logging
-from datetime import datetime, timedelta
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 
 import requests
@@ -352,6 +353,18 @@ class ExecutionLogger:
                         # Pega o último refresh
                         latest = refreshes[0]
                         status = latest.get("status", "Unknown")
+                        # Histórico anterior não comprova o refresh agendado de hoje.
+                        start_time = latest.get("startTime")
+                        if start_time:
+                            try:
+                                started = datetime.fromisoformat(start_time.replace("Z", "+00:00"))
+                                if started.tzinfo is None:
+                                    started = started.replace(tzinfo=timezone.utc)
+                                if started.astimezone().date() != datetime.now().astimezone().date():
+                                    return "NO_REFRESH_TODAY"
+                            except (ValueError, TypeError):
+                                log.warning("[ExecutionLogger] Data do último refresh Power BI inválida")
+                                return "API_ERROR"
                         
                         if status == "Completed":
                             return "OK"
@@ -429,7 +442,18 @@ class ExecutionLogger:
                     log.info("[ExecutionLogger] Token obtido e armazenado em cache (TTL: 50min)")
                 return token
             else:
-                log.error(f"[ExecutionLogger] Erro ao obter token PBI: {response.status_code}")
+                # Código AADSTS é suficiente para diagnóstico, sem expor secret ou token.
+                try:
+                    body = response.json()
+                    codes = body.get("error_codes", []) if isinstance(body, dict) else []
+                    aadsts = codes[0] if isinstance(codes, list) and codes else None
+                    error = body.get("error", "desconhecido") if isinstance(body, dict) else "desconhecido"
+                    if not aadsts and isinstance(body, dict):
+                        match = re.search(r"AADSTS\d+", body.get("error_description", ""))
+                        aadsts = match.group(0) if match else None
+                except (ValueError, TypeError, AttributeError):
+                    aadsts, error = None, "desconhecido"
+                log.error(f"[ExecutionLogger] Erro ao obter token PBI: HTTP {response.status_code}, erro={error}, AADSTS={aadsts}")
                 return None
                 
         except Exception as e:

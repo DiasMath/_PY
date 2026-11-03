@@ -128,6 +128,9 @@ class TestFormatGatewayStatus:
     def test_no_refresh_history(self):
         assert _format_gateway_status("NO_REFRESH_HISTORY") == "📭 Sem histórico"
 
+    def test_no_refresh_today(self):
+        assert _format_gateway_status("NO_REFRESH_TODAY") == "📭 Sem refresh hoje"
+
     def test_unknown_status(self):
         assert _format_gateway_status("XPTO") == "❓ XPTO"
 
@@ -316,6 +319,17 @@ class TestRecheckGateways:
 
     @patch("core.master_nightly.ExecutionLogger")
     @patch("core.master_nightly.get_db_engine")
+    def test_skipped_pipeline_still_checks_gateway_without_updating_old_log(self, mock_engine, MockLogger):
+        MockLogger.return_value.check_gateway_status.return_value = "OK"
+        with patch("core.master_nightly._find_execution_id") as find_id:
+            with patch("core.master_nightly.Path.exists", return_value=False):
+                results = _recheck_gateways([{"tenant_id": "TENANT", "status": "SKIP", "gateway_status": "NOT_CHECKED"}])
+        assert results[0]["gateway_status"] == "OK"
+        find_id.assert_not_called()
+        MockLogger.return_value.update_gateway_status.assert_not_called()
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
     def test_handles_exception(self, mock_engine, MockLogger):
         mock_logger = MockLogger.return_value
         mock_logger.check_gateway_status.side_effect = RuntimeError("api down")
@@ -373,3 +387,29 @@ class TestWaitUntil2230:
         MockDatetime.side_effect = lambda *a, **kw: datetime(*a, **kw)
         _wait_until_2230()
         mock_sleep.assert_not_called()
+
+
+def test_nightly_alerts_once_for_global_secret_even_when_etl_skipped():
+    from core.master_nightly import run_nightly_batch
+
+    result = {"tenant_id": "TENANT", "rows": 0, "details": {}, "proc_names": [],
+              "failed_jobs": [], "error": "auth skipped", "duration": 1,
+              "status": "SKIP", "gateway_status": "NOT_CHECKED"}
+    future = Mock()
+    future.result.return_value = result
+    with (
+        patch("core.master_nightly.cleanup_old_logs", return_value=0),
+        patch("core.master_nightly.get_target_tenants", return_value=["TENANT"]),
+        patch("core.master_nightly.ProcessPoolExecutor") as pool,
+        patch("core.master_nightly.as_completed", return_value=[future]),
+        patch("core.master_nightly._wait_until_2230"),
+        patch("core.master_nightly._recheck_gateways", side_effect=lambda results: results),
+        patch("core.master_nightly.check_pbi_secret_expiry", return_value=("EXPIRING", "⚠️ Expira em 7 dias")) as check,
+        patch("core.master_nightly.send_telegram_text") as send,
+    ):
+        pool.return_value.__enter__.return_value.submit.return_value = future
+        run_nightly_batch()
+
+    check.assert_called_once()
+    assert send.call_count == 2
+    send.assert_any_call("⚠️ Expira em 7 dias", parse_mode=None)

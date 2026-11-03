@@ -25,7 +25,8 @@ O objetivo desta suite e garantir a integridade das conexoes (OAuth2), validar c
 | `test_env_remaining.py` | 5 | load_global_env, load_tenant_env |
 | `test_exceptions.py` | 13 | Excecoes customizadas: heranca, atributos, hierarchy |
 | `test_powerbi_unit.py` | 20 | Power BI: dax_injector (templates, idempotencia, backup) e dax_extractor |
-| `test_nightly.py` | 7 | Master nightly: format_duration, _process_tenant |
+| `test_nightly.py` | 29 | Master nightly: format_duration, _process_tenant, execution_logger, recheck_gateways |
+| `test_execution_logger.py` | 35 | Execution logger: start_execution, finish_execution, gateway status, Power BI API |
 | `test_utils_core.py` | 14 | Funcoes utilitarias: normalize_date_format, get_db_engine |
 | `test_validate.py` | 32 | Pre-validacao de tenants: env_files, env_vars, jobs_parse, auth, db, api, _has_api_jobs |
 | `conftest.py` | - | Fixtures compartilhadas (mock_job, mock_mapping, mock_datamat, mock_log) |
@@ -54,7 +55,7 @@ O objetivo desta suite e garantir a integridade das conexoes (OAuth2), validar c
 | `run_tests.py` | Orquestrador central da suite de testes |
 | `test_utils.py` | Utilitarios de teste |
 
-**Total: 407 testes unitarios**
+**Total: 461 testes unitarios**
 
 ---
 
@@ -332,7 +333,7 @@ Testa o modulo Power BI (dax_injector e dax_extractor).
 python -m core.tests.run_tests <CLIENT_ID> --test powerbi_unit
 ```
 
-### Master Nightly (`test_nightly.py` - 7 testes)
+### Master Nightly (`test_nightly.py` - 29 testes)
 
 Testa funcoes do orquestrador noturno.
 
@@ -340,9 +341,42 @@ Testa funcoes do orquestrador noturno.
 |--------|--------|-----------------|
 | **TestFormatDuration** | 4 | 0s, 3661s (1h1m1s), 86400s (1d), fracionario |
 | **TestProcessTenant** | 3 | Sucesso, pipeline falha (rows=-1), excecao capturada |
+| **TestFormatGatewayStatus** | 7 | OK, FAILED, NOT_CHECKED, PENDING, NOT_CONFIGURED, API_ERROR, NO_REFRESH_HISTORY |
+| **TestProcessTenantExecutionLogger** | 5 | execution_logger_called, gateway_pending, partial_status, config_json_reading, init_failure |
+| **TestFindExecutionId** | 3 | returns_id, returns_none_when_not_found, returns_latest_for_tenant |
+| **TestRecheckGateways** | 3 | updates_gateway_status, handles_exception, reads_powerbi_config |
+| **TestWaitUntil2230** | 2 | sleeps_until_2230, no_sleep_after_2230 |
 
 ```bash
 python -m core.tests.run_tests <CLIENT_ID> --test nightly
+```
+
+### Execution Logger (`test_execution_logger.py` - 35 testes)
+
+Testa o modulo de monitoramento de execucoes ETL.
+
+| Classe | Testes | O que e testado |
+|--------|--------|-----------------|
+| **TestExecutionLoggerInit** | 3 | engine_required, valid_engine, env_overrides |
+| **TestGetFullTableName** | 3 | with_db_name, without_db_name, custom_table |
+| **TestStartExecution** | 3 | returns_id, sql_called_with_correct_tenant, id_tempo_inicio_and_registro |
+| **TestFinishExecution** | 5 | update_with_metrics, update_without_metrics, duration_calculation, missing_execution_id, id_tempo_fim |
+| **TestUpdateGatewayStatus** | 1 | update_called |
+| **TestGetLastSuccessfulExecution** | 3 | returns_datetime, returns_none, returns_none_for_error_status |
+| **TestCheckGatewayStatus** | 12 | not_configured variants, ok_completed, failed_status, disabled_status, unknown_status, no_refresh_history, api_error variants, token_failure |
+| **TestGetPbiToken** | 3 | success, failure_returns_none, exception_returns_none |
+| **TestGatewayIntegration** | 2 | check_gateway_real, check_gateway_returns_token (reais, requerem credenciais) |
+
+Para executar somente a integração real de autenticação/consulta Power BI:
+
+```bash
+python -m pytest core/tests/test_execution_logger.py::TestGatewayIntegration -q --tb=short
+```
+
+Esses testes exigem credenciais válidas no `.env` global e acesso ao dataset. Passar nos dois confirma que o aplicativo Microsoft recebeu um token e a API retornou um estado reconhecido para o histórico; **não garante que o último refresh terminou em `OK`**. Para testar o Bling com uma chamada real, use `python -m core.tests.run_tests LOJAJUNTOS --test complete`; esse comando não reautoriza no navegador nem garante que uma renovação tenha ocorrido se o access token já estava válido. Para reautorizar, use `python scripts/oauth2_setup.py LOJAJUNTOS`.
+
+```bash
+python -m pytest core/tests/test_execution_logger.py -q --tb=short
 ```
 
 ### Funcoes Utilitarias (`test_utils_core.py` - 14 testes)

@@ -76,7 +76,7 @@ DB_URL=mssql+pyodbc://user:password@server/{db}?driver=ODBC+Driver+17+for+SQL+Se
 | `JOB_MAX_RETRIES` | int | 1 | Tentativas de retry por job |
 | `JOB_RETRY_DELAY_SECONDS` | int | 5 | Espera entre retries |
 | `WORKERS_PER_CLIENT` | int | 2 | Jobs paralelos por cliente |
-| `ETL_LOG_TABLE` | string | tbInfra_LogCarga | Tabela de log de erros |
+| `ETL_LOG_TABLE` | string | tbInfra_LogCargaErros | Tabela de log de erros |
 
 #### CONTINUE_ON_ATOMIC_FAILURE
 
@@ -178,6 +178,19 @@ INGEST_METHOD=single
 | `LOG_LEVEL` | string | INFO | Nível de log (DEBUG/INFO/WARNING/ERROR) |
 | `LOG_RETENTION_DAYS` | int | 30 | Dias para manter logs |
 
+### 2.8 Expiração do segredo Power BI (Microsoft Graph)
+
+| Variável global | Descrição |
+|---------|-----------|
+| `PBI_TENANT_ID` | ID do diretório Microsoft Entra |
+| `PBI_CLIENT_ID` | ID do aplicativo (cliente), não o ID do segredo |
+| `PBI_CLIENT_SECRET` | **Valor** do segredo em uso |
+| `PBI_CLIENT_SECRET_ID` | **ID** (`keyId`) desse mesmo segredo, exibido em Certificados e segredos |
+
+O monitor em `core/powerbi/secret_monitor.py` usa as credenciais acima para obter um token **Microsoft Graph** separado do token Power BI. Consulta `passwordCredentials` do próprio aplicativo e identifica a expiração (`endDateTime`) pelo `PBI_CLIENT_SECRET_ID`; nunca usa a data de outro segredo como substituta. O aplicativo precisa da permissão **Microsoft Graph → Application.Read.All (Application)** com consentimento de administrador. O token Power BI continua usando seu escopo original.
+
+Na bateria noturna, há um aviso Telegram uma vez por bateria quando faltam até 30 dias (mais urgente a partir de 7 dias), ou quando o segredo já expirou. Erros de configuração/permissão aparecem no relatório final, sem interromper a carga. Ao trocar o segredo, atualize tanto o **Valor** quanto o **ID** no `.env` global. O aviso não contém o valor do segredo ou o token.
+
 ---
 
 ## 3. Variáveis por Cliente
@@ -264,7 +277,7 @@ CONTINUE_ON_ATOMIC_FAILURE=true
 JOB_MAX_RETRIES=1
 JOB_RETRY_DELAY_SECONDS=5
 WORKERS_PER_CLIENT=2
-ETL_LOG_TABLE=tbInfra_LogCarga
+ETL_LOG_TABLE=tbInfra_LogCargaErros
 
 # ===== INGESTÃO =====
 INGEST_IF_EXISTS=append

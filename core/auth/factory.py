@@ -16,6 +16,7 @@ Por que factory e não classmethod no client:
 
 Auth types suportados:
   - oauth2_generic: OAuth2 Authorization Code (Bling, etc.)
+  - oauth2_client_credentials: OAuth2 Client Credentials / Service Principal (Power BI, etc.)
   - api_key: API Key via header ou query string
   - basic_auth: HTTP Basic Authentication
   - service_account: Google Service Account (tratado pelos Google adapters)
@@ -81,6 +82,9 @@ def create_auth_client(auth_config: Optional[dict] = None) -> Optional[Any]:
     # --- Roteamento por kind ---
     if kind == "oauth2_generic":
         return _create_oauth2_client(auth_config)
+
+    elif kind == "oauth2_client_credentials":
+        return _create_client_credentials_client(auth_config)
 
     elif kind == "api_key":
         return _create_api_key_client(auth_config)
@@ -149,6 +153,21 @@ def validate_auth_config(job_name: str, auth_config: Optional[dict] = None) -> L
                     f"Usando fallback padrão: {default_env}"
                 )
     
+    # --- Validação para Client Credentials ---
+    elif kind == "oauth2_client_credentials":
+        required_fields = [
+            ("client_id_env",     "PBI_CLIENT_ID",     "Client ID"),
+            ("client_secret_env", "PBI_CLIENT_SECRET", "Client Secret"),
+            ("tenant_id_env",     "PBI_TENANT_ID",     "Azure Tenant ID"),
+            ("scope_env",         "PBI_SCOPE",          "Scope"),
+        ]
+        for config_key, default_env, description in required_fields:
+            if config_key not in auth_config:
+                log.debug(
+                    f"Job '{job_name}': campo '{config_key}' não definido no auth config. "
+                    f"Usando fallback padrão: {default_env}"
+                )
+
     # --- Validação para API Key ---
     elif kind == "api_key":
         if "key_env" not in auth_config:
@@ -191,8 +210,8 @@ def validate_auth_config(job_name: str, auth_config: Optional[dict] = None) -> L
     elif kind and kind != "none":
         errors.append(
             f"Job '{job_name}': auth kind='{kind}' não é reconhecido. "
-            f"Kinds suportados: 'oauth2_generic', 'api_key', 'basic_auth', "
-            f"'service_account', 'none'."
+            f"Kinds suportados: 'oauth2_generic', 'oauth2_client_credentials', "
+            f"'api_key', 'basic_auth', 'service_account', 'none'."
         )
     
     return errors
@@ -281,6 +300,82 @@ def _create_oauth2_client(auth_config: dict):
         redirect_uri=resolved_values["redirect_uri_env"],
         scope=scope,
         cache_path=token_cache_path,
+    )
+
+
+def _create_client_credentials_client(auth_config: dict):
+    """
+    Cria uma instância do ClientCredentialsClient a partir do dict de config do job.
+
+    Usado para fluxos OAuth2 Client Credentials (Service Principal) — ex: Power BI,
+    onde não há usuário logado, apenas client_id + client_secret trocados
+    diretamente por um access_token.
+
+    Args:
+        auth_config: Dict com os campos *_env para mapear variáveis de ambiente.
+                     Exemplo:
+                     {
+                         "kind": "oauth2_client_credentials",
+                         "client_id_env": "PBI_CLIENT_ID",
+                         "client_secret_env": "PBI_CLIENT_SECRET",
+                         "tenant_id_env": "PBI_TENANT_ID",
+                         "scope_env": "PBI_SCOPE"
+                     }
+                     (Mesmas 3 variáveis globais PBI_CLIENT_ID / PBI_CLIENT_SECRET /
+                     PBI_TENANT_ID já usadas em execution_logger.py para o check
+                     de refresh do dataset — reaproveitadas aqui.)
+
+    Returns:
+        ClientCredentialsClient configurado e pronto para uso.
+
+    Raises:
+        ConfigurationError: Se variáveis de ambiente obrigatórias não estão definidas.
+    """
+    from core.auth.client_credentials_client import ClientCredentialsClient
+
+    required_fields = [
+        ("client_id_env",     "PBI_CLIENT_ID",     "Client ID"),
+        ("client_secret_env", "PBI_CLIENT_SECRET", "Client Secret"),
+        ("tenant_id_env",     "PBI_TENANT_ID",     "Azure Tenant ID"),
+    ]
+
+    missing_fields = []
+    resolved_values = {}
+
+    for config_key, default_env_var, description in required_fields:
+        env_var = auth_config.get(config_key, default_env_var)
+        value = os.getenv(env_var)
+        if not value:
+            missing_fields.append(f"  - {description}: variável '{env_var}' não definida")
+        else:
+            resolved_values[config_key] = value
+
+    if missing_fields:
+        error_msg = (
+            f"Configuração Client Credentials incompleta. "
+            f"Variáveis de ambiente faltando:\n"
+            + "\n".join(missing_fields)
+            + "\nVerifique o arquivo .env (global ou do tenant)."
+        )
+        raise ConfigurationError(error_msg)
+
+    # Scope tem um fallback sensato para Power BI, mas pode ser sobrescrito
+    scope = os.getenv(
+        auth_config.get("scope_env", "PBI_SCOPE"),
+        "https://analysis.windows.net/powerbi/api/.default",
+    )
+
+    token_url = f"https://login.microsoftonline.com/{resolved_values['tenant_id_env']}/oauth2/v2.0/token"
+
+    log.debug(
+        f"Criando ClientCredentialsClient para client_id={resolved_values['client_id_env'][:8]}..."
+    )
+
+    return ClientCredentialsClient(
+        token_url=token_url,
+        client_id=resolved_values["client_id_env"],
+        client_secret=resolved_values["client_secret_env"],
+        scope=scope,
     )
 
 

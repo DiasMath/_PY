@@ -90,8 +90,14 @@ class TelegramAlert:
         Método principal de envio compatível com o padrão Observer.
         Verifica tamanho, fatia se necessário e envia os pedaços em ordem.
         """
+        # Lazy resolution: reler .env se credenciais estiverem vazias
+        # (resolve problema de singleton criado antes do load_dotenv)
+        if not self.token:
+            self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        if not self.chat_id:
+            self.chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
         if not self.token or not self.chat_id:
-            print(f"[DEBUG TELEGRAM] Faltam credenciais! Token: '{self.token}' | ChatID: '{self.chat_id}'")
             log.warning("Telegram ignorado: Variáveis de ambiente não configuradas.")
             return False
 

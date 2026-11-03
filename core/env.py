@@ -162,3 +162,47 @@ def cleanup_old_logs(log_dirs: list = None) -> int:
                 deleted += 1
 
     return deleted
+
+
+def get_tenant_config_dir(tenant_id: str) -> Path:
+    """
+    Caminho padrão da pasta de configuração do tenant:
+    tenants/<TENANT_ID>/config/
+
+    Todo arquivo de configuração do tenant (.env, config.json,
+    reporting_kpis.json, etc.) deve morar aqui — mesma pasta, por convenção.
+    """
+    return ROOT_DIR / "tenants" / tenant_id / "config"
+
+
+def get_client_output_dir(tenant_id: str, subfolder: str = "Relatórios") -> Path:
+    """
+    Resolve a pasta de saída dos relatórios/documentos do cliente, fora do
+    repositório de código — mesma estrutura para todo cliente, só troca o nome:
+
+        <CLIENTES_BASE_DIR>/<TENANT_ID>/Documentos/<subfolder>
+
+    Ex: CLIENTES_BASE_DIR=D:\\DATAMAT\\CLIENTES e tenant_id="LOJAJUNTOS" gera:
+        D:\\DATAMAT\\CLIENTES\\LOJAJUNTOS\\Documentos\\Relatórios
+
+    Para NEXOTECH, é a mesma estrutura, só troca o tenant_id — nenhum código
+    muda, só o parâmetro.
+
+    Se CLIENTES_BASE_DIR não estiver configurado (.env global), cai para
+    <raiz do projeto>/outputs/<TENANT_ID>/ com um aviso no log — útil para
+    rodar local/teste sem precisar da estrutura de pastas de cliente.
+
+    A pasta é criada automaticamente se não existir.
+    """
+    base = os.getenv("CLIENTES_BASE_DIR")
+    if base:
+        output_dir = Path(base) / tenant_id / "Documentos" / subfolder
+    else:
+        log.warning(
+            "⚠️  CLIENTES_BASE_DIR não configurado no .env global — "
+            f"salvando em outputs/{tenant_id}/ (uso local/teste apenas)."
+        )
+        output_dir = ROOT_DIR / "outputs" / tenant_id / subfolder
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return output_dir

@@ -12,7 +12,7 @@ import itertools
 import requests
 import pandas as pd
 
-from core.errors.exceptions import DataExtractionError, ConfigurationError
+from core.errors.exceptions import DataExtractionError, ConfigurationError, AuthenticationError
 from core.auth.base import BaseAuthClient
 
 log = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class APISourceAdapter:
         self._session = _session or requests.Session()
         self._http_get = _http_get or self._session.get
         self._max_retries = int(os.getenv("API_MAX_RETRIES", "3"))
-        self._backoff_base = float(os.getenv("API_BACKOFF_BASE", "0.5"))
+        self._backoff_base = float(os.getenv("API_BACKOFF_BASE", "1.0"))
         self._timeout = int(os.getenv("API_TIMEOUT", "30"))
         self.retryable_status_codes: Set[int] = {429, 500, 502, 503, 504}
         
@@ -172,11 +172,16 @@ class APISourceAdapter:
                     if auth_params:
                         effective_params.update(auth_params)
                 
-                response = self._http_get(url, headers=self._get_headers(), params=effective_params, timeout=self._timeout)
+                headers = self._get_headers()
+                response = self._http_get(url, headers=headers, params=effective_params, timeout=self._timeout)
                 
                 # Retry em 401: tenta refresh se o client suportar
                 if response.status_code == 401 and self._auth_client:
-                    if hasattr(self._auth_client, 'refresh') and self._auth_client.refresh():
+                    if hasattr(self._auth_client, 'refresh_if_stale'):
+                        self._auth_client.refresh_if_stale(headers.get("Authorization", "").removeprefix("Bearer "))
+                        log.warning("Recebido status 401. Token conferido/renovado. Tentando novamente...")
+                        response = self._http_get(url, headers=self._get_headers(), params=effective_params, timeout=self._timeout)
+                    elif hasattr(self._auth_client, 'refresh') and self._auth_client.refresh():
                         log.warning("Recebido status 401. Token renovado. Tentando novamente...")
                         response = self._http_get(url, headers=self._get_headers(), params=effective_params, timeout=self._timeout)
                 
@@ -334,6 +339,8 @@ class APISourceAdapter:
             try:
                 response = self._make_request(target_url, params, self._main_rate_limiter)
                 payload = response.json()
+            except AuthenticationError:
+                raise
             except Exception as e:
                 error_payload = getattr(getattr(e, 'response', None), 'text', '{}')
                 log.error(f"Falha crítica ao buscar a página {page_num}: {e}. Corpo: {error_payload}", exc_info=False)
@@ -468,15 +475,22 @@ class APISourceAdapter:
 
     def _enrich_one_detail(self, item_id: Any) -> Optional[Dict]:
         with self._enrich_semaphore:
-            try:
-                detail_url = f"{self.full_endpoint_url}/{item_id}"
-                response = self._make_request(detail_url, params={}, rate_limiter=self._enrich_rate_limiter)
-                # _get_data_from_payload retorna uma lista, pegamos o primeiro elemento
-                enriched_list = self._get_data_from_payload(response.json(), self.detail_data_path)
-                return enriched_list[0] if enriched_list else None
-            except Exception as e:
-                log.error(f"Falha ao enriquecer ID {item_id}: {e}")
-                return None
+            last_error = None
+            for attempt in range(2):
+                try:
+                    detail_url = f"{self.full_endpoint_url}/{item_id}"
+                    response = self._make_request(detail_url, params={}, rate_limiter=self._enrich_rate_limiter)
+                    enriched_list = self._get_data_from_payload(response.json(), self.detail_data_path)
+                    return enriched_list[0] if enriched_list else None
+                except AuthenticationError:
+                    raise
+                except Exception as e:
+                    last_error = e
+                    if attempt == 0:
+                        log.warning(f"⚠️ Tentativa 1 falhou ao enriquecer ID {item_id}: {e}. Retry em 2s...")
+                        time.sleep(2)
+            log.error(f"Falha ao enriquecer ID {item_id}: {last_error}")
+            return None
 
     def _enrich_data_raw(self, raw_data: List[Dict]) -> List[Dict]:
         """Versão do enriquecimento que opera sobre a lista de dicionários brutos."""

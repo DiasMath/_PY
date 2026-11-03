@@ -86,6 +86,35 @@ API_LEGADA_USER=meu_usuario
 API_LEGADA_PASS=minha_senha_segura
 ```
 
+### Passo 2.3: Configuração do Power BI
+
+Adicione as variáveis de ambiente do Power BI no `.env` do tenant:
+
+```bash
+# tenants/NOVA_EMPRESA/config/.env
+
+# ============================ POWER BI ============================ #
+PBI_WORKSPACE_ID=xxx-xxx-xxx
+PBI_DATASET_ID=yyy-yyy-yyy
+```
+
+**Observação**: As credenciais de autenticação do Power BI (`PBI_CLIENT_ID`, `PBI_CLIENT_SECRET`, `PBI_TENANT_ID`) ficam no `.env` global, pois são compartilhadas entre todos os tenants. Já os IDs de workspace e dataset são específicos de cada tenant.
+
+### Passo 2.4: Executar Setup Inicial no DW
+
+Execute o script `spSetup_InicialCliente` no banco de dados do cliente:
+
+```sql
+USE NOVA_EMPRESA_DW;
+CALL spSetup_InicialCliente('2020-01-01', '2030-12-31');
+```
+
+Este script cria automaticamente:
+- Tabela de Layout da DRE (`tbDimLayoutDRE`)
+- Tabela Dimensão Tempo (`tbDimTempo`)
+- Tabela de Log de Execuções (`tbInfra_LogCargaExecucao`)
+- Tabela de Log de Erros (`tbInfra_LogCargaErros`)
+
 3. Implementação das Regras de Negócio
 Agora vamos criar as regras no diretório pipelines/. Vamos exemplificar dois cenários comuns:
 
@@ -303,6 +332,10 @@ Antes de acionar o Orquestrador (ex: main.py) para este cliente, verifique:
 [ ] A pasta do cliente possui o __init__.py dentro de pipelines/ para que o Python a reconheça como módulo.
 
 [ ] O .env contém todas as variáveis exigidas pelos conectores de banco e API.
+
+[ ] As variáveis PBI_WORKSPACE_ID e PBI_DATASET_ID foram adicionadas ao .env do tenant.
+
+[ ] O script spSetup_InicialCliente foi executado no banco DW do cliente.
 
 [ ] Caso use type="file", o arquivo físico existe na pasta data/.
 

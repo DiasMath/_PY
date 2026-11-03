@@ -39,7 +39,7 @@ BEGIN
     BEGIN
         ROLLBACK;
         GET DIAGNOSTICS CONDITION 1 v_mensagem_log = MESSAGE_TEXT;
-        INSERT INTO __SCHEMA_DW__.tbInfra_LogCarga (NomeProcedure, Mensagem) 
+        INSERT INTO __SCHEMA_DW__.tbInfra_LogCargaErros (NomeProcedure, Mensagem) 
         VALUES (v_nome_procedure, CONCAT('ERRO: ', v_mensagem_log));
         
         -- Opcional: Sinaliza o erro para a aplicação que chamou a procedure.
@@ -92,7 +92,7 @@ BEGIN
     
     SET v_mensagem_log = CONCAT('Sucesso! Inseridos: ', IFNULL(p_inserted_rows, 0), ' - Atualizados: ', IFNULL(p_updated_rows, 0));
     
-    INSERT INTO __SCHEMA_DW__.tbInfra_LogCarga (NomeProcedure, Mensagem, LinhasAfetadas) 
+    INSERT INTO __SCHEMA_DW__.tbInfra_LogCargaErros (NomeProcedure, Mensagem, LinhasAfetadas) 
     VALUES (v_nome_procedure, v_mensagem_log, IFNULL(p_inserted_rows, 0) + IFNULL(p_updated_rows, 0));
 
     -- Confirma as alterações no banco de dados.

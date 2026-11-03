@@ -54,7 +54,7 @@ Fluxo **Authorization Code Grant** para APIs que exigem OAuth2 (Bling V3, etc).
 1. **Code Exchange:** Troca código de autorização pelo primeiro par de tokens
 2. **Auto Refresh:** Verifica validade a cada chamada
 3. **Safety Buffer:** Renova automaticamente **5 minutos antes** de expirar
-4. **Persistência:** Salva tokens em `.secrets/bling_tokens_{client_id}.json`
+4. **Persistência:** Salva tokens em `.secrets/oauth2_tokens_{client_id}.json`
 
 #### Configuração no jobs.py
 
@@ -270,18 +270,26 @@ Job 'Carga Pedidos': auth kind='api_key' mas campo 'key_env' não definido.
 OAuth2Client: Token expirado e não há refresh_token disponível.
 ```
 
-**Solução:** Execute `python -m core.tests.run_tests <CLIENT> --test complete` para renovar.
+**Solução:** Execute `python scripts/oauth2_setup.py <CLIENT>` para re-autenticar (requer interação no navegador).
+
+### Bling: `invalid_grant` durante a carga
+
+`invalid_grant` significa que o Bling rejeitou o refresh token apresentado. Um access token expirado normalmente pode ser renovado automaticamente; quando o refresh token já é rejeitado, `--test complete` não substitui a autorização no navegador. Reautorize com `python scripts/oauth2_setup.py LOJAJUNTOS` e valide com `python -m core.tests.run_tests LOJAJUNTOS --test complete`.
+
+Não atribua todo `invalid_grant` a 30 dias sem uso: houve renovação bem-sucedida horas antes de uma rejeição na carga de 02/11/2026. Concorrência na renovação era uma hipótese, não uma causa comprovada. A renovação agora usa lock por arquivo de cache entre threads/processos, relê os tokens dentro do lock e grava o novo par atomicamente. O keepalive de 5 horas apenas confere a validade e renova quando necessário; atua enquanto o processo estiver ativo e não garante autorização permanente. Em caso de 401 na API, o adapter recupera a requisição uma vez, sem repetir o ETL completo.
+
+O cache usado pela factory e por `scripts/oauth2_setup.py` é `.secrets/oauth2_tokens_{client_id}.json`. No estado atual do código, `OAUTH_TOKEN_CACHE` no `.env` do tenant não altera esse caminho, e `OAUTH_AUTH_CODE` não é lido pelo script. O teste `complete` verifica configuração e token, pode tentar refresh automático e realiza uma chamada real à API, mas **não** conduz o fluxo de autorização interativo.
 
 ---
 
 ## 6. Testando a Autenticação
 
 ```bash
-# Teste completo (renova token e faz chamada de API)
-python -m core.tests.run_tests LOJAJUNTOS --test complete
+# Re-autenticar (gerar novos tokens via navegador)
+python scripts/oauth2_setup.py LOJAJUNTOS
 
 # Verificar status do token
-python -m core.tests.run_tests LOJAJUNTOS --test status
+python -m core.tests.check_token_status LOJAJUNTOS
 
 # Rodar todos os testes (inclui pré-validação)
 python -m core.tests.run_tests LOJAJUNTOS --test all

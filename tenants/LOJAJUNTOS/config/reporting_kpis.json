@@ -1,0 +1,67 @@
+{
+  "_comentario": "KPIs por módulo do relatório executivo, validados via core/tests/check_powerbi_dax.py. Cada módulo vira uma chamada combinada (1 EVALUATE ROW) ao Power BI. 'formatos' declara como exibir cada valor (a API não informa isso) — não tentamos adivinhar pelo número.",
+
+  "vendas": {
+    "kpis": {
+      "Receita Total": "[Faturamento]",
+      "Ticket Médio": "[Ped | Ticket Médio]",
+      "Nº de Pedidos": "[Ped | Qtd Pedidos]"
+    },
+    "formatos": {
+      "Receita Total": "moeda",
+      "Ticket Médio": "moeda",
+      "Nº de Pedidos": "numero"
+    }
+  },
+
+  "financeiro": {
+    "kpis": {
+      "Receita Operacional Líquida": "[Receita Operacional Líquida]",
+      "Despesas Total": "[Despesas Total]",
+      "Lucro Líquido": "[Lucro Líquido]",
+      "Margem Líquida": "[% | Margem Líquida]"
+    },
+    "formatos": {
+      "Receita Operacional Líquida": "moeda",
+      "Despesas Total": "moeda_absoluta",
+      "Lucro Líquido": "moeda",
+      "Margem Líquida": "percentual"
+    }
+  },
+
+  "_pendente_validacao": {
+    "_comentario": "KPIs mapeados na planilha/Notion mas ainda não testados via API. Mover para cima conforme forem validados.",
+    "clientes": {
+      "kpis": {
+        "Clientes Ativos": "[Ped | Clientes com Venda]",
+        "Novos Clientes": "[Qtd | Clientes Novos - Card]",
+        "Churn Mensal": "[Churn Rate]"
+      },
+      "formatos": {
+        "Clientes Ativos": "numero",
+        "Novos Clientes": "numero",
+        "Churn Mensal": "percentual"
+      }
+    },
+    "produtos": {
+      "kpis": {
+        "SKUs Ativos": "[Ped | Produtos Ativos]",
+        "Margem Média": "[% | Margem Contribuição]"
+      },
+      "formatos": {
+        "SKUs Ativos": "numero",
+        "Margem Média": "percentual"
+      }
+    },
+    "estoque": {
+      "kpis": {
+        "Valor em Estoque": "[Valor Total em Estoque]",
+        "Giro de Estoque": "[Giro de Estoque]"
+      },
+      "formatos": {
+        "Valor em Estoque": "moeda",
+        "Giro de Estoque": "numero_decimal"
+      }
+    }
+  }
+}

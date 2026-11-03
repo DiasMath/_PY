@@ -26,6 +26,7 @@ from core.main import run_tenant_pipeline, get_db_engine
 from core.alerts import send_telegram_text
 from core.env import load_global_env, cleanup_old_logs
 from core.execution_logger import ExecutionLogger
+from core.powerbi.secret_monitor import check_pbi_secret_expiry
 
 # --- CONFIGURAÇÃO DE LOG ---
 log_dir = ROOT_DIR / "nightly_logs"
@@ -233,6 +234,7 @@ def _format_gateway_status(status: str) -> str:
         "NOT_CONFIGURED": "⚙️ Não configurado",
         "API_ERROR": "⚠️ Erro na API",
         "NO_REFRESH_HISTORY": "📭 Sem histórico",
+        "NO_REFRESH_TODAY": "📭 Sem refresh hoje",
     }
     return status_map.get(status, f"❓ {status}")
 
@@ -306,13 +308,15 @@ def _recheck_gateways(results: list) -> list:
             r["gateway_status"] = gateway_status
             log.info(f"🔌 Gateway {tenant_id}: {gateway_status}")
             
-            # Atualiza execution log
-            exec_id = _find_execution_id(engine, tenant_id)
-            if exec_id:
-                logger.update_gateway_status(exec_id, gateway_status)
-                log.info(f"📝 Execution log atualizado: IdLogExecucao={exec_id}")
-            else:
-                log.warning(f"⚠️ Execution log não encontrado para {tenant_id}")
+            # O gateway é monitorado mesmo quando o ETL foi pulado, mas nesse
+            # caso não existe execução da carga para atualizar no banco.
+            if r.get("status") != "SKIP":
+                exec_id = _find_execution_id(engine, tenant_id)
+                if exec_id:
+                    logger.update_gateway_status(exec_id, gateway_status)
+                    log.info(f"📝 Execution log atualizado: IdLogExecucao={exec_id}")
+                else:
+                    log.warning(f"⚠️ Execution log não encontrado para {tenant_id}")
         except Exception as e:
             log.warning(f"⚠️ Erro ao re-verificar gateway para {tenant_id}: {e}")
             r["gateway_status"] = "API_ERROR"
@@ -398,6 +402,14 @@ def run_nightly_batch():
 
     # --- RE-VERIFICA GATEWAY PARA CADA TENANT ---
     results = _recheck_gateways(results)
+
+    # Verifica uma vez o segredo global, sem repetir consulta por tenant.
+    secret_status, secret_notice = check_pbi_secret_expiry()
+    if secret_status in ("EXPIRING", "EXPIRED"):
+        log.warning(secret_notice)
+        send_telegram_text(secret_notice, parse_mode=None)
+    elif secret_status == "ERROR":
+        log.warning(secret_notice)
 
     # Ordena resultados pela ordem original dos tenants
     results_by_order = sorted(results, key=lambda r: tenants.index(r["tenant_id"]))
@@ -515,6 +527,8 @@ def run_nightly_batch():
     )
 
     final_msg += "\n\n".join(report_blocks)
+    if secret_status == "ERROR":
+        final_msg += f"\n\n{secret_notice}"
 
     log.info("Enviando relatório detalhado para o Telegram...")
     log.info(final_msg) 

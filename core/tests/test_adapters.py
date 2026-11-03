@@ -15,7 +15,7 @@ from core.adapters.google_sheets_adapter import GoogleSheetsAdapter
 from core.adapters.file_adapter import FileSourceAdapter
 from core.adapters.db_adapter import DatabaseSourceAdapter
 from core.adapters.api_adapter import APISourceAdapter, _RateLimiter
-from core.errors.exceptions import DataExtractionError
+from core.errors.exceptions import DataExtractionError, AuthenticationError
 # ============================================================================
 # 1. TESTES - adapter_utils (15 testes)
 # ============================================================================
@@ -859,6 +859,30 @@ class TestAPISourceAdapter:
                 adapter._make_request('https://api.test.com/test', {}, limiter)
             
             assert call_count[0] == 2  # 1 inicial + 1 retry (API_MAX_RETRIES=2)
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
+    def test_401_refreshes_once_and_resends_new_bearer(self):
+        responses = [Mock(status_code=401), Mock(status_code=200)]
+        http_get = Mock(side_effect=responses)
+        adapter = APISourceAdapter(endpoint='test', _http_get=http_get)
+        auth = Mock()
+        auth.get_auth_headers.return_value = {}
+        auth.get_auth_params.return_value = None
+        auth.ensure_access_token.side_effect = ['old', 'new']
+        adapter._auth_client = auth
+
+        assert adapter._make_request(adapter.full_endpoint_url, {}, _RateLimiter(None)) is responses[1]
+        auth.refresh_if_stale.assert_called_once_with('old')
+        assert http_get.call_args_list[1].kwargs['headers']['Authorization'] == 'Bearer new'
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
+    def test_auth_error_from_page_and_detail_is_not_swallowed(self):
+        adapter = APISourceAdapter(endpoint='test', _http_get=Mock())
+        adapter._make_request = Mock(side_effect=AuthenticationError('invalid_grant'))
+        with pytest.raises(AuthenticationError, match='invalid_grant'):
+            adapter._fetch_all_pages()
+        with pytest.raises(AuthenticationError, match='invalid_grant'):
+            adapter._enrich_one_detail(123)
     @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
     @patch.object(APISourceAdapter, '_fetch_all_pages')
     def test_execute_full_pass_without_matrix(self, mock_fetch):

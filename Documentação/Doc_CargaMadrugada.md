@@ -31,7 +31,9 @@ WORKERS_PER_CLIENT=2
 
 # (Opcional) Tempo de retenção dos logs físicos gerados pelo arquivo .bat
 LOG_RETENTION_DAYS=30
-4. O Wrapper Executável (run_nightly.bat)
+```
+
+## 4. O Wrapper Executável (run_nightly.bat)
 O Windows Task Scheduler não chama o Python diretamente. Ele executa o script run_nightly.bat, que prepara o ambiente seguro.
 
 O que o .bat faz:
@@ -44,7 +46,7 @@ Executa uma rotina de Log Rotation via PowerShell, apagando arquivos de log mais
 
 Executa o master_nightly.py, redirecionando toda a saída do console para um arquivo de texto físico (ex: nightly_2026-03-17_020000.log).
 
-5. Guia Operacional: Como Agendar no Windows Task Scheduler
+## 5. Guia Operacional: Como Agendar no Windows Task Scheduler
 Para configurar a execução automatizada em um servidor Windows, siga rigorosamente os passos abaixo:
 
 Passo 5.1: Criando a Tarefa Básica
@@ -92,10 +94,98 @@ Parar a tarefa se ela for executada por mais de: 4 horas (evita que um script tr
 
 Clique em OK. O Windows pedirá a senha do usuário Administrador para salvar a credencial que rodará a tarefa em background.
 
-6. Checklist de Troubleshooting
+## 6. Checklist de Troubleshooting
 Logs não aparecem na pasta? Verifique a aba Histórico no Task Scheduler. Geralmente o campo "Iniciar em" (Start in) foi preenchido incorretamente.
 
 Cliente novo não rodou? Verifique se o nome do Tenant foi adicionado à lista NIGHTLY_CLIENTS no arquivo .env principal na raiz.
 
 Erro de autenticação no banco? Valide se o cliente possui o próprio arquivo .env estruturado dentro da pasta tenants/NOME_DO_CLIENTE/.
+
+---
+
+## 7. Sistema de Log de Execução
+
+O Datamat possui um sistema completo de monitoramento de execuções noturnas, implementado através de duas tabelas complementares:
+
+### 7.1 Tabelas de Log
+
+| Tabela | Finalidade |
+|--------|------------|
+| `tbInfra_LogCargaExecucao` | Registra cada execução noturna (início, fim, status, métricas, gateway) |
+| `tbInfra_LogCargaErros` | Registra erros detalhados de cada procedure (exit handler do SQL) |
+
+### 7.2 Estrutura da Tabela `tbInfra_LogCargaExecucao`
+
+| Coluna | Tipo | Descrição |
+|--------|------|-----------|
+| `IdLogExecucao` | INT (PK) | ID auto-incremento |
+| `IdCliente` | VARCHAR(100) | Identificador do tenant |
+| `DataInicio` | DATETIME | Data/hora de início da execução |
+| `IdTempoInicio` | INT | Data de início em formato YYYYMMDD (para Power BI) |
+| `DataFim` | DATETIME | Data/hora de fim da execução |
+| `IdTempoFim` | INT | Data de fim em formato YYYYMMDD (para Power BI) |
+| `DuracaoSegundos` | INT | Duração total em segundos |
+| `StatusExecucao` | VARCHAR(20) | Status: `RUNNING`, `OK`, `ERROR`, `PARTIAL` |
+| `StatusGateway` | VARCHAR(50) | Status gateway: `OK`, `FAILED`, `NOT_CONFIGURED`, `API_ERROR`, `PENDING` |
+| `QtdJobsExecutados` | INT | Total de jobs executados |
+| `QtdJobsSucesso` | INT | Jobs com sucesso |
+| `QtdJobsFalha` | INT | Jobs que falharam |
+| `QtdProceduresExecutadas` | INT | Procedures SQL executadas |
+| `MensagemRetorno` | TEXT | Mensagem de retorno (opcional) |
+| `DataRegistro` | TIMESTAMP | Data/hora do registro no banco |
+| `IdTempoRegistro` | INT | Data do registro em formato YYYYMMDD (para Power BI) |
+
+### 7.3 Fluxo de Execução
+
+1. **Início**: `ExecutionLogger.start_execution(tenant_id)` → Cria registro com status `RUNNING`
+2. **Pipeline**: Execução das procedures e jobs de ingestão
+3. **Gateway**: Verificação automática do status do Power BI Gateway
+4. **Fim**: `ExecutionLogger.finish_execution()` → Atualiza registro com status final (`OK`, `ERROR`, `PARTIAL`)
+
+### Configuração Power BI
+
+Cada tenant possui suas configurações de gateway no arquivo `.env`:
+
+```bash
+# tenants/LOJAJUNTOS/config/.env
+PBI_WORKSPACE_ID=af4af8bb-9e76-49bc-b09e-74c7606348c9
+PBI_DATASET_ID=e4af8c23-8803-439d-a354-72b628e4e04a
+```
+
+**Observação**: Credenciais de autenticação (`PBI_CLIENT_ID`, `PBI_CLIENT_SECRET`, `PBI_TENANT_ID`) ficam no `.env` global, pois são compartilhadas entre todos os tenants. Já os IDs de workspace e dataset são específicos de cada tenant.
+
+**IDs do aplicativo Microsoft Entra:** `PBI_TENANT_ID` é o ID do **diretório** Microsoft Entra (não o nome do cliente LOJAJUNTOS); `PBI_CLIENT_ID` é o **ID do aplicativo (cliente)**, não o ID do objeto ou do segredo. Ambos aparecem na **Visão geral** do mesmo Registro de aplicativo no Entra. `PBI_CLIENT_SECRET` recebe o **Valor** exibido em **Certificados e segredos → Segredos do cliente**, não o ID do segredo. Ao recriar um aplicativo, confira o diretório e o ID do novo registro, além do valor do novo segredo. Não inclua segredos em logs ou relatórios.
+
+**Diagnóstico de conexão:** HTTP 400 / `AADSTS700016` ao solicitar token Microsoft indica que o aplicativo informado não foi encontrado no diretório informado; confira `PBI_CLIENT_ID` e `PBI_TENANT_ID`. HTTP 401 na mesma etapa indica rejeição da autenticação, a ser diagnosticada pela resposta do Entra (por exemplo, segredo expirado/incorreto). Nesses casos, a consulta ao histórico do dataset ainda não ocorreu: `API_ERROR` não prova falha do gateway ou do refresh agendado. Após corrigir as credenciais, execute `python -m pytest core/tests/test_execution_logger.py::TestGatewayIntegration -q --tb=short`. Os dois testes aprovados confirmam obtenção de token e consulta ao histórico, mas não exigem que o último refresh tenha status `OK`.
+
+Ao verificar o histórico, uma entrada `Completed` de outro dia agora retorna `NO_REFRESH_TODAY` em vez de `OK` (quando a API informa `startTime`). Se a carga foi pulada na pré-validação, o monitoramento Power BI continua visível no relatório, mas nenhum registro de execução anterior é atualizado como se a carga tivesse ocorrido.
+
+**Alerta de vencimento do segredo:** às 22:30, após o recheck, o orquestrador consulta uma vez o Microsoft Graph para descobrir a data de expiração do segredo identificado por `PBI_CLIENT_SECRET_ID` no `.env` global. Se faltarem até 30 dias, envia aviso pelo Telegram; a partir de 7 dias o aviso é urgente. Se a consulta falhar (por exemplo, permissão `Application.Read.All` ausente) ou o ID não corresponder ao segredo em uso, o erro aparece no relatório final e a carga não é bloqueada. O teste de conectividade pode ser feito via `python -c "from core.env import load_global_env; from core.powerbi.secret_monitor import check_pbi_secret_expiry; load_global_env(); print(check_pbi_secret_expiry()[0])"`; o resultado `OK` indica acesso ao Graph e segredo ainda fora da janela de alerta.
+
+### 7.4 Métricas Coletadas
+
+| Métrica | Descrição |
+|---------|-----------|
+| `qtd_jobs_executados` | Total de jobs executados |
+| `qtd_jobs_sucesso` | Jobs que completaram com sucesso |
+| `qtd_jobs_falha` | Jobs que falharam |
+| `qtd_procedures_executadas` | Procedures SQL executadas |
+| `gateway_status` | Status do Power BI Gateway (`OK`, `FAILED`, `NOT_CONFIGURED`, `API_ERROR`) |
+
+### 7.5 Medidas DAX (Power BI)
+
+As medidas DAX utilizam as colunas `IdTempoInicio`, `IdTempoFim` e `IdTempoRegistro` para filtragem eficiente por data. Essas colunas são preenchidas automaticamente pelo `ExecutionLogger` no formato YYYYMMDD (ex: `20260728`).
+
+Uma medida está disponível em `powerbi/templates/medidas_log.json` para monitoramento:
+
+- **Data Atualização Painel**: Retorna data/hora da última execução com `StatusExecucao = OK`. **Não** depende do `StatusGateway`.
+
+**Semântica do gateway (importante):** O painel não exibe se o gateway rodou. Como a carga termina ~21:30 e o refresh do Fabric roda às 22:00, exigir `StatusGateway = OK` na medida criaria um loop: a linha ficaria `PENDING` até o recheck das 22:30 e o painel mostraria a data de ontem durante todo o dia. Por isso o BI usa somente a data da última carga OK. O status do gateway (rodou/falhou) é reportado **apenas no Telegram às 22:30** — se o refresh não rodou, o operador vê na mensagem e averigua.
+
+### 7.6 Alertas
+
+O relatório consolidado do Telegram inclui automaticamente a linha de status do gateway:
+
+```
+✅ LOJAJUNTOS: 150 linhas | 5 jobs OK | ⏱️ 45.2s | 🔄 Gateway: OK
 ```

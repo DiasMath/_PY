@@ -323,6 +323,20 @@ class TestCheckGatewayStatus:
 
     @patch.object(ExecutionLogger, "_create_session")
     @patch.object(ExecutionLogger, "_get_pbi_token", return_value="fake_token")
+    def test_old_completed_refresh_is_not_today_ok(self, mock_token, mock_session, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+        monkeypatch.setenv("PBI_CLIENT_ID", "id")
+        monkeypatch.setenv("PBI_CLIENT_SECRET", "secret")
+        monkeypatch.setenv("PBI_TENANT_ID", "tenant")
+        yesterday = datetime.now(timezone.utc).astimezone() - timedelta(days=2)
+        mock_resp = Mock(status_code=200)
+        mock_resp.json.return_value = {"value": [{"status": "Completed", "startTime": yesterday.isoformat()}]}
+        mock_session.return_value.get.return_value = mock_resp
+        logger = ExecutionLogger(_make_engine())
+        assert logger.check_gateway_status({"workspace_id": "ws", "dataset_id": "ds"}) == "NO_REFRESH_TODAY"
+
+    @patch.object(ExecutionLogger, "_create_session")
+    @patch.object(ExecutionLogger, "_get_pbi_token", return_value="fake_token")
     def test_failed_status(self, mock_token, mock_session, monkeypatch):
         monkeypatch.setenv("PBI_CLIENT_ID", "id")
         monkeypatch.setenv("PBI_CLIENT_SECRET", "secret")
@@ -458,6 +472,20 @@ class TestGetPbiToken:
         assert token is None
 
     @patch.object(ExecutionLogger, "_create_session")
+    def test_token_failure_logs_code_without_secret_or_description(self, mock_session, caplog):
+        mock_resp = Mock(status_code=400)
+        mock_resp.json.return_value = {
+            "error": "unauthorized_client", "error_codes": [700016],
+            "error_description": "contains sensitive details"
+        }
+        mock_session.return_value.post.return_value = mock_resp
+        logger = ExecutionLogger(_make_engine())
+        assert logger._get_pbi_token("id", "secret", "tenant") is None
+        assert "700016" in caplog.text
+        assert "sensitive details" not in caplog.text
+        assert "secret" not in caplog.text
+
+    @patch.object(ExecutionLogger, "_create_session")
     def test_exception_returns_none(self, mock_session):
         mock_session.return_value.post.side_effect = Exception("connection failed")
         engine = _make_engine()
@@ -488,7 +516,7 @@ class TestGatewayIntegration:
             "dataset_id": "e4af8c23-8803-439d-a354-72b628e4e04a"
         }
         status = logger.check_gateway_status(config)
-        assert status in ("OK", "FAILED", "NO_REFRESH_HISTORY", "STATUS_UNKNOWN", "STATUS_SOMETHING")
+        assert status in ("OK", "FAILED", "NO_REFRESH_HISTORY", "NO_REFRESH_TODAY", "STATUS_UNKNOWN", "STATUS_SOMETHING")
 
     def test_check_gateway_returns_token(self):
         """Testa se consegue obter token real do Azure AD."""

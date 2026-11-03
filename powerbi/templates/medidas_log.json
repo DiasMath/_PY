@@ -1,0 +1,19 @@
+[
+  {
+    "name": "Data Atualização Painel",
+    "expression": [
+      "VAR DataFinal =",
+      "    CALCULATE(",
+      "        MAX(tbInfra_LogCargaExecucao[DataFim]),",
+      "        tbInfra_LogCargaExecucao[IdCliente] = \"LOJAJUNTOS\",",
+      "        tbInfra_LogCargaExecucao[StatusExecucao] = \"OK\"",
+      "    )",
+      "RETURN",
+      "    IF(ISBLANK(DataFinal), \"Desatualizado\", FORMAT(DataFinal, \"DD/MM/YYYY HH:MM\"))"
+    ],
+    "formatString": "",
+    "displayFolder": "Sistema",
+    "description": "Data da última execução bem-sucedida (carga OK). O status do gateway é reportado via Telegram às 22:30, não nesta medida.",
+    "isHidden": false
+  }
+]

@@ -482,14 +482,11 @@ def _execute_single_job(
                     return None, failed_job, False, 0
                     
             except AuthenticationError as auth_err:
-                # Erro de autenticação: não tenta novamente (credential invalid/expired)
-                log_instance.critical(f"⛔ FALHA DE AUTENTICAÇÃO no job '{job_spec.name}': {auth_err}")
-                failed_job = {
-                    "job": job_spec.name,
-                    "error": str(auth_err),
-                    "attempts": attempt
-                }
-                return None, failed_job, True, 0  # should_raise=True
+                # O adapter já recupera um 401 uma vez. Não repetir o ETL completo:
+                # a etapa de carga pode ter gravado dados antes de falhar.
+                log_instance.critical(f"⛔ Falha de autenticação no job '{job_spec.name}': {auth_err}")
+                failed_job = {"job": job_spec.name, "error": str(auth_err), "attempts": attempt}
+                return None, failed_job, True, 0
 
             except (DataMatError, Exception) as e:
                 # Erro genérico: loga detalhes e não retry (pode ser bug de código)

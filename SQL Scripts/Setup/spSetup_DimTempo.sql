@@ -115,6 +115,9 @@ BEGIN
       `SemanaAnoComercial` TINYINT NOT NULL,
       `SemanaMesComercial` TINYINT NOT NULL,
       `AnoSemanaComercial` VARCHAR(8) NOT NULL,
+      `DiaMesComercial` TINYINT NOT NULL,
+      
+      `DiaUtilSequencial` TINYINT NULL,
 
       `OffsetAno` INT NOT NULL,
       `OffsetMes` INT NOT NULL,
@@ -142,12 +145,14 @@ BEGIN
             SemanaAno, SemanaMes, AnoSemana, DiaMes, DiaAno, DiaSemana, NomeDiaSemana, NomeDiaSemanaCurto, NomeDiaSemanaAbrev,
             AnoComercial, TrimestreAnoComercial, NomeTrimestreComercial, AnoTrimestreComercial, MesAnoComercial, 
             NomeMesComercial, NomeMesAbrevComercial, AnoMesComercial, SemanaAnoComercial, SemanaMesComercial, AnoSemanaComercial,
+            DiaMesComercial, DiaUtilSequencial,
             OffsetAno, OffsetMes, OffsetSemana,
             FlagFinalDeSemana, FlagDiaUtil, FlagFeriado, FlagFacultativo, FlagInicioDeMes, FlagFimDeMes
         ) VALUES (
             0, "1900-01-01", 0, 0, 'N/I', 'N/I', 0, 'N/I', 'N/I', 'N/I', 0, 0, 'N/I', 0, 0, 0, 'N/I', 'N/I', 'N/I',
             0, 0, 'N/I', 'N/I', 0, 'N/I', 'N/I', 'N/I', 0, 0, 'N/I',
-            -9999, -9999, -9999
+            0, NULL,
+            -9999, -9999, -9999,
             FALSE, FALSE, FALSE, FALSE, FALSE, FALSE
         );
 
@@ -161,6 +166,7 @@ BEGIN
                 SemanaAno, SemanaMes, AnoSemana, DiaMes, DiaAno, DiaSemana, NomeDiaSemana, NomeDiaSemanaCurto, NomeDiaSemanaAbrev,
                 AnoComercial, TrimestreAnoComercial, NomeTrimestreComercial, AnoTrimestreComercial, MesAnoComercial, 
                 NomeMesComercial, NomeMesAbrevComercial, AnoMesComercial, SemanaAnoComercial, SemanaMesComercial, AnoSemanaComercial,
+                DiaMesComercial, DiaUtilSequencial,
                 OffsetAno, OffsetMes, OffsetSemana,
                 FlagFinalDeSemana, FlagDiaUtil, FlagFeriado, FlagFacultativo, FlagInicioDeMes, FlagFimDeMes
             ) VALUES (
@@ -184,6 +190,10 @@ BEGIN
                 DATE_FORMAT(vDataSegunda, '%Y-%m'), WEEK(vDataSegunda, 1),
                 ((DAYOFMONTH(vDataSegunda) - 1) DIV 7) + 1,
                 CONCAT(LEFT(YEARWEEK(vDataSegunda, 1), 4), '-S', RIGHT(YEARWEEK(vDataSegunda, 1), 2)),
+                
+                -- Dia do Mês Comercial
+                ((DAYOFMONTH(vDataSegunda) - 1) DIV 7) * 7 + WEEKDAY(vDataCorrente) + 1,
+                NULL, -- <<< NASCE NULL AQUI, PREENCHIDO NA ETAPA 4.5
                 
                 (YEAR(vDataCorrente) - YEAR(vHoje)),
                 (YEAR(vDataCorrente) - YEAR(vHoje)) * 12 + (MONTH(vDataCorrente) - MONTH(vHoje)),
@@ -209,6 +219,34 @@ BEGIN
             dim.TipoEvento = IF(fer.FlagFacultativo = TRUE, 'Ponto Facultativo', 'Feriado Obrigatório'),
             dim.FlagDiaUtil = FALSE;
     
+    COMMIT;
+
+    -- ====================================================================
+    -- ETAPA 4.5: CÁLCULO DO DIA ÚTIL SEQUENCIAL COMERCIAL
+    -- ====================================================================
+    -- Executado estritamente aqui porque a Etapa 4 acabou de descontar os feriados.
+    -- Numera apenas os dias trabalhados, reiniciando a contagem a cada AnoMesComercial.
+    START TRANSACTION;
+
+        DROP TEMPORARY TABLE IF EXISTS temp_SeqAux;
+        CREATE TEMPORARY TABLE temp_SeqAux AS
+        SELECT 
+            IdTempo,
+            ROW_NUMBER() OVER(
+                PARTITION BY AnoMesComercial 
+                ORDER BY DataCompleta ASC
+            ) AS SeqUtil
+        FROM temp_DimTempo
+        WHERE FlagDiaUtil = TRUE AND IdTempo > 0;
+
+        ALTER TABLE temp_SeqAux ADD PRIMARY KEY (IdTempo);
+
+        UPDATE temp_DimTempo dim
+        INNER JOIN temp_SeqAux aux ON dim.IdTempo = aux.IdTempo
+        SET dim.DiaUtilSequencial = aux.SeqUtil;
+
+        DROP TEMPORARY TABLE IF EXISTS temp_SeqAux;
+
     COMMIT;
 
     -- ====================================================================
