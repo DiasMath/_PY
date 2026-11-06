@@ -6,6 +6,9 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
+from core.env import load_global_env
+
+load_global_env()
 load_dotenv('.env.live')
 
 from core.live_api.catalog import SourceInput, fetch_spec, operations, parse_spec

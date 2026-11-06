@@ -28,6 +28,10 @@ cadastrados. URLs de documentação e API devem ser HTTPS públicas.
 O catálogo local é JSON sem credenciais. Segredos são referências a variáveis
 de ambiente lidas apenas no processo Python. Sessões e DataFrames expiram
 após inatividade; o catálogo não contém dados extraídos.
+O FastAPI carrega o `.env` global já usado pelo framework e depois `.env.live`.
+Variáveis específicas de tenant devem ter nomes distintos e estar disponíveis
+nesses arquivos ou no processo; o carregador de `.env` de tenant dos jobs ETL
+altera o ambiente global e não é usado no serviço concorrente.
 
 ## Arquivos e dependências
 
