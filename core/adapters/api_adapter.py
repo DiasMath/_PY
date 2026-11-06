@@ -66,7 +66,8 @@ class APISourceAdapter:
         parent_sync: Optional[Dict] = None,
         inherit_from_parent: Optional[Dict] = None,
         _session: Optional[requests.Session] = None,
-        _http_get: Optional[callable] = None
+        _http_get: Optional[callable] = None,
+        base_url: Optional[str] = None,
     ):
         self.endpoint = endpoint
         self.paging = paging or {}
@@ -91,7 +92,7 @@ class APISourceAdapter:
         self._timeout = int(os.getenv("API_TIMEOUT", "30"))
         self.retryable_status_codes: Set[int] = {429, 500, 502, 503, 504}
         
-        base_url = os.getenv(base_url_env_var)
+        base_url = base_url or os.getenv(base_url_env_var)
         if not base_url:
             raise ValueError(f"A variável de ambiente '{base_url_env_var}' não está definida.")
         self._base_url = base_url.rstrip('/')

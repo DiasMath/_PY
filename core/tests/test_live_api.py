@@ -1,0 +1,141 @@
+"""Testes isolados: respostas sintéticas são apenas fixtures unitárias."""
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import requests
+
+from core.live_api.catalog import Catalog, SourceInput, operations, parse_spec, public_https_url
+from core.live_api.service import LiveService, extract, plan
+from core.adapters.api_adapter import APISourceAdapter
+from threading import Event
+
+
+def api_response(schema):
+    return {"200": {"content": {"application/json": {"schema": schema}}}}
+
+
+SPEC = {
+    "openapi": "3.0.3", "info": {"title": "Fixture", "version": "1"},
+    "components": {"schemas": {"Item": {"type": "object", "properties": {"id": {"type": "integer"}, "group": {"type": "string"}}}}},
+    "paths": {
+        "/items": {"get": {"operationId": "listItems", "responses": api_response({"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}}}})}},
+        "/groups": {"get": {"operationId": "listGroups", "responses": api_response({"type": "array", "items": {"type": "object", "properties": {"group": {"type": "string"}}}})}},
+        "/items/{id}": {"get": {"operationId": "getItem", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}], "responses": api_response({"$ref": "#/components/schemas/Item"})}},
+    },
+}
+
+
+def response(payload):
+    r = requests.Response()
+    r.status_code = 200
+    import json
+    r._content = json.dumps(payload).encode()
+    return r
+
+
+class LiveApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.catalog = Catalog(Path(self.temp.name))
+        self.input = SourceInput(name="Fixture", base_url="https://example.com", spec=SPEC, datasets=[
+            {"name": "items", "operation_id": "listItems", "data_path": "items", "pagination": {"mode": "page", "size": 2, "page_param": "page", "size_param": "limit"}},
+            {"name": "groups", "operation_id": "listGroups", "pagination": {"mode": "none"}},
+            {"name": "item_detail", "operation_id": "getItem", "pagination": {"mode": "none"}},
+        ])
+        with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+            self.source = self.catalog.create("alice", self.input)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_openapi_ref_and_operations(self):
+        parsed = parse_spec(__import__("json").dumps(SPEC))
+        ops = operations(parsed)
+        self.assertEqual(len(ops), 3)
+        self.assertEqual(next(o for o in ops if o["operation_id"] == "getItem")["response_schema"]["properties"]["id"]["type"], "integer")
+        self.assertEqual(next(o for o in ops if o["operation_id"] == "getItem")["parameters"][0]["in"], "path")
+
+    def test_catalog_isolation_and_secret_validation(self):
+        self.assertIsNone(self.catalog.get("bob", self.source["id"]))
+        bad = self.input.model_copy(update={"auth": {"kind": "api_key", "key_env": "KEY", "token": "secret"}})
+        with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+            with self.assertRaises(ValueError):
+                self.catalog.create("alice", bad)
+
+    def test_sync_preserves_mapping_and_rejects_removed_operation(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/new"] = {"get": {"operationId": "newOperation", "responses": api_response({"type": "array", "items": {"type": "object"}})}}
+        source, diff = self.catalog.sync("alice", self.source["id"], updated)
+        self.assertEqual(diff["added"], ["newOperation"])
+        self.assertEqual(source["datasets"], self.source["datasets"])
+        del updated["paths"]["/items"]
+        with self.assertRaises(ValueError):
+            self.catalog.sync("alice", self.source["id"], updated)
+
+    def test_ssrf_private_host_rejected(self):
+        with self.assertRaises(ValueError):
+            public_https_url("https://127.0.0.1/private")
+
+    def test_adapter_auth_retry_and_rate_configuration(self):
+        outcomes = [response({"error": "later"}), response({"ok": True})]
+        outcomes[0].status_code = 503
+        with patch.dict("os.environ", {"TEST_LIVE_KEY": "secret-test-key", "API_MAX_RETRIES": "2", "API_BACKOFF_BASE": "0"}):
+            adapter = APISourceAdapter(endpoint="/items", base_url="https://example.com", auth={"kind": "api_key", "key_env": "TEST_LIVE_KEY", "header_name": "X-Test"}, requests_per_minute=120, _http_get=lambda *args, **kwargs: outcomes.pop(0))
+            self.assertEqual(adapter._get_headers()["X-Test"], "secret-test-key")
+            self.assertEqual(adapter._main_rate_limiter.period_seconds, .5)
+            with patch("core.adapters.api_adapter.time.sleep"):
+                self.assertTrue(adapter._make_request(adapter.full_endpoint_url, {}, adapter._main_rate_limiter).json()["ok"])
+
+    def test_sql_plan_and_rejection(self):
+        sql = "WITH x AS (SELECT * FROM items) SELECT x.group, COUNT(*) FROM x JOIN groups g ON x.group=g.group GROUP BY x.group"
+        self.assertEqual({d["name"] for d in plan(sql, self.source)}, {"items", "groups"})
+        for statement in ["DELETE FROM items", "SELECT * FROM read_csv('/etc/passwd')", "SELECT * FROM unknown", "ATTACH '/tmp/x'", "SELECT * FROM items; DROP TABLE items"]:
+            with self.subTest(statement=statement), self.assertRaises(ValueError):
+                plan(statement, self.source)
+
+    def test_path_pagination_and_complete_failure(self):
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append((url, dict(params)))
+            if url.endswith("/items/42"):
+                return response({"id": 42, "group": "a"})
+            return response({"items": [{"id": 1}, {"id": 2}]} if params["page"] == 1 else {"items": [{"id": 3}]})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            frame, stats = extract(self.source, self.source["datasets"][0], {}, Event(), time.monotonic() + 5)
+            self.assertEqual(len(frame), 3)
+            self.assertEqual(stats["pages"], 2)
+            detail, _ = extract(self.source, self.source["datasets"][2], {"item_detail": {"path": {"id": "42"}}}, Event(), time.monotonic() + 5)
+            self.assertEqual(detail.iloc[0]["id"], 42)
+            with self.assertRaises(ValueError):
+                extract(self.source, self.source["datasets"][2], {}, Event(), time.monotonic() + 5)
+            with self.assertRaises(ValueError):
+                extract(self.source, self.source["datasets"][0], {}, Event(), time.monotonic() - 1)
+        self.assertEqual(calls[0][1]["limit"], 2)
+
+    def test_join_cte_where_and_sessions(self):
+        def fake_request(adapter, url, params, limiter):
+            if url.endswith("/items"):
+                return response({"items": [{"id": 1, "group": "a"}, {"id": 2, "group": "a"}]} if params["page"] == 1 else {"items": []})
+            return response([{"group": "a"}])
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", self.source["id"], "WITH t AS (SELECT * FROM items WHERE id >= 1) SELECT g.group, COUNT(*) AS n FROM t JOIN groups g ON t.group=g.group GROUP BY g.group", True)
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(result["status"], "completed", result["error"])
+            self.assertEqual(result["result"]["rows"][0]["n"], 2)
+            self.assertTrue(result["result"]["complete"])
+            self.assertIsNone(service.get("bob", eid))
+            self.assertNotIn(("bob", self.source["id"]), service.sessions)
+            service.close_session("alice", self.source["id"])
+            self.assertNotIn(("alice", self.source["id"]), service.sessions)
+
+
+if __name__ == "__main__":
+    unittest.main()

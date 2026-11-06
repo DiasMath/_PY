@@ -1,6 +1,8 @@
 __pycache__
 .pytest_cache
 .venv
+.live_api/
+.env.live
 
 nightly_logs/
 !nightly_logs/.gitkeep

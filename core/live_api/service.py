@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+import re
+from threading import Event, Lock, Timer
+import time
+from uuid import uuid4
+
+import duckdb
+import pandas as pd
+import requests
+from sqlglot import exp, parse
+
+from core.adapters.api_adapter import APISourceAdapter
+from core.live_api.catalog import Catalog, public_https_url
+
+
+MAX_PAGES = int(os.getenv("LIVE_API_MAX_PAGES", "20"))
+MAX_RECORDS = int(os.getenv("LIVE_API_MAX_RECORDS", "50000"))
+MAX_RESULTS = int(os.getenv("LIVE_API_MAX_RESULTS", "10000"))
+MAX_SECONDS = int(os.getenv("LIVE_API_MAX_SECONDS", "90"))
+SESSION_TTL = 1800
+ALLOWED_FUNCTIONS = {"COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "ABS", "ROUND", "LOWER", "UPPER", "TRIM", "CAST", "TRY_CAST", "DATE_TRUNC", "EXTRACT", "LENGTH", "SUBSTRING", "CONCAT", "IF", "CASE", "ROW_NUMBER"}
+
+
+def plan(sql: str, source: dict) -> list[dict]:
+    if len(sql) > 100_000:
+        raise ValueError("SQL excede 100 KB")
+    try:
+        statements = parse(sql, read="duckdb")
+    except Exception as exc:
+        raise ValueError("SQL inválido") from exc
+    if len(statements) != 1 or not isinstance(statements[0], (exp.Select, exp.Union, exp.Intersect, exp.Except)):
+        raise ValueError("Live SQL aceita uma única consulta SELECT")
+    tree = statements[0]
+    # Query plan is deliberately conservative. DuckDB also has external access disabled.
+    for node in tree.walk():
+        if isinstance(node, (exp.Command, exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Copy, exp.Attach, exp.Set, exp.Pragma)):
+            raise ValueError("Comando SQL não permitido")
+        if isinstance(node, exp.Func):
+            name = node.sql_name().upper()
+            if name not in ALLOWED_FUNCTIONS:
+                raise ValueError(f"Função SQL não permitida: {name}")
+    ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
+    available = {d["name"].lower(): d for d in source["datasets"]}
+    datasets = []
+    seen = set()
+    for table in tree.find_all(exp.Table):
+        if table.db or table.catalog:
+            raise ValueError("Nomes qualificados não são permitidos")
+        name = table.name.lower()
+        if name in ctes:
+            continue
+        if name not in available:
+            raise ValueError(f"Dataset não cadastrado: {table.name}")
+        if name not in seen:
+            datasets.append(available[name])
+            seen.add(name)
+    if not datasets:
+        raise ValueError("A consulta precisa referenciar um dataset")
+    return datasets
+
+
+def at_path(payload: object, path: str | None) -> object:
+    if not path:
+        return payload
+    current = payload
+    for key in path.split("."):
+        if not isinstance(current, dict) or key not in current:
+            raise ValueError(f"Caminho de resposta ausente: {path}")
+        current = current[key]
+    return current
+
+
+def _safe_http_get(url: str, **kwargs):
+    public_https_url(url)
+    response = requests.get(url, allow_redirects=False, stream=True, **kwargs)
+    if response.is_redirect:
+        raise ValueError("Redirecionamento da API não é permitido")
+    # Bound response bodies before parsing JSON.
+    chunks, size = [], 0
+    for chunk in response.iter_content(65536):
+        size += len(chunk)
+        if size > 8_000_000:
+            response.close()
+            raise ValueError("Resposta da API excede 8 MB")
+        chunks.append(chunk)
+    response._content = b"".join(chunks)
+    return response
+
+
+def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None) -> tuple[pd.DataFrame, dict]:
+    op = next(o for o in source["operations"] if o["operation_id"] == dataset["operation_id"])
+    path = op["path"]
+    declared = {(p["name"], p["in"]): p for p in op["parameters"]}
+    supplied = parameters.get(dataset["name"], {})
+    path_values = supplied.get("path", {})
+    query_values = supplied.get("query", {})
+    for p in op["parameters"]:
+        if p["required"] and p["in"] == "path" and p["name"] not in path_values:
+            raise ValueError(f"Parâmetro de rota obrigatório: {p['name']}")
+        if p["required"] and p["in"] == "query" and p["name"] not in query_values:
+            raise ValueError(f"Parâmetro de query obrigatório: {p['name']}")
+        if p["required"] and p["in"] == "header" and not (source["auth"].get("kind") == "api_key" and source["auth"].get("header_name", "X-API-Key").lower() == p["name"].lower()):
+            raise ValueError(f"Header obrigatório sem configuração de backend: {p['name']}")
+    if any((k, "path") not in declared for k in path_values) or any((k, "query") not in declared for k in query_values):
+        raise ValueError("Parâmetro não documentado")
+    for key, value in path_values.items():
+        if not isinstance(value, (str, int, float)) or not re.fullmatch(r"[A-Za-z0-9_.~-]+", str(value)):
+            raise ValueError(f"Valor de rota inválido: {key}")
+        path = path.replace("{" + key + "}", str(value))
+    if "{" in path:
+        raise ValueError("Rota possui parâmetros não preenchidos")
+    auth = source["auth"]
+    adapter = APISourceAdapter(endpoint=path, base_url=source["base_url"], auth=auth,
+                               requests_per_minute=int(source.get("requests_per_minute", 60)),
+                               _http_get=_safe_http_get)
+    adapter._timeout = 10
+    paging = dataset["pagination"]
+    rows = []
+    pages = 0
+    total = None
+    while True:
+        if cancelled.is_set() or time.monotonic() > deadline:
+            raise ValueError("Extração cancelada ou tempo limite excedido; nenhum resultado parcial foi retornado")
+        if pages >= MAX_PAGES:
+            raise ValueError("Orçamento de páginas atingido; nenhum resultado parcial foi retornado")
+        params = dict(query_values)
+        if paging["mode"] == "page":
+            params[paging["page_param"]] = paging["start_page"] + pages
+            params[paging["size_param"]] = paging["size"]
+        response = adapter._make_request(adapter.full_endpoint_url, params, adapter._main_rate_limiter)
+        payload = response.json()
+        page_data = at_path(payload, dataset.get("data_path"))
+        if isinstance(page_data, dict):
+            page_data = [page_data]
+        if not isinstance(page_data, list) or any(not isinstance(item, dict) for item in page_data):
+            raise ValueError("Resposta não é lista de objetos nem objeto JSON")
+        pages += 1
+        rows.extend(page_data)
+        if progress:
+            progress({"dataset": dataset["name"], "pages": pages, "records": len(rows)})
+        if len(rows) > MAX_RECORDS:
+            raise ValueError("Orçamento de registros atingido; nenhum resultado parcial foi retornado")
+        if paging["mode"] == "none":
+            break
+        if paging.get("total_path"):
+            total = int(at_path(payload, paging["total_path"]))
+            if len(rows) >= total:
+                break
+        elif paging.get("has_more_path"):
+            if not at_path(payload, paging["has_more_path"]):
+                break
+        elif len(page_data) < paging["size"]:
+            break
+    frame = pd.json_normalize(rows, sep="_")
+    if int(frame.memory_usage(deep=True).sum()) > 100_000_000:
+        raise ValueError("Dataset excede o orçamento de memória; nenhum resultado parcial foi retornado")
+    if frame.empty and len(frame.columns) == 0:
+        schema = op.get("response_schema") or {}
+        props = schema.get("items", schema).get("properties", {})
+        frame = pd.DataFrame(columns=list(props) or ["_empty"])
+    return frame, {"dataset": dataset["name"], "operation_id": op["operation_id"], "pages": pages, "records": len(rows), "complete": True, "reported_total": total}
+
+
+class LiveService:
+    def __init__(self, catalog: Catalog | None = None):
+        self.catalog = catalog or Catalog()
+        self.pool = ThreadPoolExecutor(max_workers=4)
+        self.executions: dict[str, dict] = {}
+        self.sessions: dict[tuple[str, str], dict] = {}
+        self.lock = Lock()
+
+    def start(self, user: str, source_id: str, sql: str, reuse: bool = False, parameters: dict | None = None) -> str:
+        source = self.catalog.get(user, source_id)
+        if not source:
+            raise ValueError("Fonte não encontrada")
+        datasets = plan(sql, source)
+        execution_id = uuid4().hex
+        item = {"id": execution_id, "user": user, "source_id": source_id, "status": "queued", "cancel": Event(), "result": None, "error": None, "started_at": time.time(), "plan": {"datasets": [d["name"] for d in datasets], "max_requests": len(datasets) * MAX_PAGES}, "progress": None}
+        with self.lock:
+            self.executions = {key: value for key, value in self.executions.items() if time.time() - value["started_at"] < SESSION_TTL}
+            if sum(1 for value in self.executions.values() if value["status"] in {"queued", "running"}) >= 20 or sum(1 for value in self.executions.values() if value["user"] == user and value["status"] in {"queued", "running"}) >= 2:
+                raise ValueError("Limite de execuções simultâneas atingido")
+            self.executions[execution_id] = item
+        self.pool.submit(self._run, item, source, datasets, sql, reuse, parameters or {})
+        return execution_id
+
+    def _run(self, item: dict, source: dict, datasets: list[dict], sql: str, reuse: bool, parameters: dict):
+        deadline = time.monotonic() + MAX_SECONDS
+        key = (item["user"], item["source_id"])
+        item["status"] = "running"
+        started = time.monotonic()
+        collection = []
+        frames = {}
+        try:
+            with self.lock:
+                session = self.sessions.get(key)
+                if session and time.time() - session["updated"] > SESSION_TTL:
+                    self.sessions.pop(key, None)
+                    session = None
+                if reuse and session:
+                    frames = dict(session["frames"])
+            for dataset in datasets:
+                name = dataset["name"]
+                if reuse and name in frames and not parameters.get(name):
+                    collection.append({"dataset": name, "pages": 0, "records": len(frames[name]), "complete": True, "reused": True})
+                    continue
+                frame, stats = extract(source, dataset, parameters, item["cancel"], deadline, lambda value: item.update(progress=value))
+                frames[name] = frame
+                collection.append(stats)
+            api_ms = round((time.monotonic() - started) * 1000)
+            if item["cancel"].is_set():
+                raise ValueError("Execução cancelada")
+            con = duckdb.connect(":memory:", config={"enable_external_access": "false", "memory_limit": "256MB", "threads": "2"})
+            try:
+                item["connection"] = con
+                for dataset in datasets:
+                    con.register(dataset["name"], frames[dataset["name"]])
+                timer = Timer(max(0.01, deadline - time.monotonic()), con.interrupt)
+                timer.start()
+                try:
+                    cursor = con.execute(sql)
+                    columns = [d[0] for d in cursor.description]
+                    tuples = cursor.fetchmany(MAX_RESULTS + 1)
+                finally:
+                    timer.cancel()
+                if len(tuples) > MAX_RESULTS:
+                    raise ValueError("Resultado excede o orçamento de linhas; nenhum resultado parcial foi retornado")
+                sql_ms = round((time.monotonic() - started) * 1000) - api_ms
+                result_df = pd.DataFrame(tuples, columns=columns)
+                rows = json.loads(result_df.to_json(orient="records", date_format="iso", default_handler=str))
+                item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select", "api_ms": api_ms, "sql_ms": sql_ms, "collection": collection, "complete": True}
+                item["status"] = "completed"
+                if reuse and not parameters and sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) < 100_000_000:
+                    with self.lock:
+                        self.sessions[key] = {"frames": frames, "updated": time.time()}
+            finally:
+                item.pop("connection", None)
+                con.close()
+        except Exception as exc:
+            item["status"] = "cancelled" if item["cancel"].is_set() else "failed"
+            item["error"] = str(exc) if isinstance(exc, ValueError) else "Falha na extração ou execução SQL; nenhum resultado parcial foi retornado"
+
+    def get(self, user: str, execution_id: str) -> dict | None:
+        with self.lock:
+            item = self.executions.get(execution_id)
+            if not item or item["user"] != user:
+                return None
+            return {k: item[k] for k in ("id", "status", "result", "error", "started_at", "plan", "progress")}
+
+    def cancel(self, user: str, execution_id: str) -> bool:
+        with self.lock:
+            item = self.executions.get(execution_id)
+            if not item or item["user"] != user:
+                return False
+            item["cancel"].set()
+            con = item.get("connection")
+            if con:
+                con.interrupt()
+            return True
+
+    def close_session(self, user: str, source_id: str) -> None:
+        with self.lock:
+            self.sessions.pop((user, source_id), None)

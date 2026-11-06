@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import jsonref
+import requests
+import yaml
+from pydantic import BaseModel, Field, model_validator
+
+
+IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
+
+
+def public_https_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("A URL deve usar HTTPS público, sem credenciais embutidas")
+    try:
+        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("Não foi possível resolver o host da URL") from exc
+    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+        raise ValueError("Endereços internos ou privados não são permitidos")
+    return url
+
+
+def _reject_external_refs(value: object) -> None:
+    if isinstance(value, dict):
+        ref = value.get("$ref")
+        if ref is not None and (not isinstance(ref, str) or not ref.startswith("#/")):
+            raise ValueError("Apenas referências internas da especificação são permitidas")
+        for child in value.values():
+            _reject_external_refs(child)
+    elif isinstance(value, list):
+        for child in value:
+            _reject_external_refs(child)
+
+
+def parse_spec(text: str) -> dict:
+    if len(text.encode("utf-8")) > 2_000_000:
+        raise ValueError("Especificação excede 2 MB")
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError("JSON/YAML inválido") from exc
+    if not isinstance(data, dict) or not (str(data.get("openapi", "")).startswith(("3.0.", "3.1.")) or str(data.get("swagger", "")) == "2.0"):
+        raise ValueError("Use OpenAPI 3.0/3.1 ou Swagger 2.0")
+    _reject_external_refs(data)
+    return data
+
+
+def fetch_spec(url: str) -> dict:
+    public_https_url(url)
+    response = requests.get(url, timeout=10, allow_redirects=False, stream=True)
+    if response.is_redirect:
+        raise ValueError("Redirecionamento da documentação não é permitido")
+    response.raise_for_status()
+    parts, size = [], 0
+    for part in response.iter_content(65536):
+        size += len(part)
+        if size > 2_000_000:
+            raise ValueError("Especificação excede 2 MB")
+        parts.append(part)
+    return parse_spec(b"".join(parts).decode("utf-8"))
+
+
+class Pagination(BaseModel):
+    mode: str = "none"
+    page_param: str = "page"
+    size_param: str = "limit"
+    size: int = Field(default=100, ge=1, le=1000)
+    start_page: int = 1
+    total_path: str | None = None
+    has_more_path: str | None = None
+
+    @model_validator(mode="after")
+    def valid(self):
+        if self.mode not in {"none", "page"}:
+            raise ValueError("Paginação suportada: none ou page")
+        return self
+
+
+class Dataset(BaseModel):
+    name: str
+    operation_id: str
+    data_path: str | None = None
+    pagination: Pagination
+
+    @model_validator(mode="after")
+    def valid(self):
+        if not IDENTIFIER.fullmatch(self.name):
+            raise ValueError("Nome de dataset deve ser identificador SQL simples")
+        return self
+
+
+class SourceInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    tenant_id: str = Field(default="default", pattern=r"^[A-Za-z_0-9-]{1,64}$")
+    base_url: str
+    spec: dict
+    auth: dict = Field(default_factory=lambda: {"kind": "none"})
+    datasets: list[Dataset]
+
+
+def operations(spec: dict) -> list[dict]:
+    _reject_external_refs(spec)
+    resolved = jsonref.replace_refs(spec, proxies=False, lazy_load=False)
+    result = []
+    for path, item in resolved.get("paths", {}).items():
+        if not isinstance(item, dict):
+            continue
+        common = item.get("parameters", [])
+        for method, op in item.items():
+            if method.lower() not in {"get", "post", "put", "patch", "delete", "head", "options"} or not isinstance(op, dict):
+                continue
+            params = [*common, *op.get("parameters", [])]
+            responses = op.get("responses", {})
+            success = next((v for k, v in responses.items() if str(k).startswith("2")), {})
+            schema = success.get("content", {}).get("application/json", {}).get("schema", {}) if "openapi" in spec else success.get("schema", {})
+            result.append({
+                "operation_id": op.get("operationId") or f"{method.lower()}_{hashlib.sha256(path.encode()).hexdigest()[:12]}",
+                "method": method.upper(), "path": path,
+                "summary": op.get("summary") or op.get("description") or "",
+                "tags": op.get("tags") or [path.strip("/").split("/")[0] or "root"],
+                "parameters": [{"name": p.get("name"), "in": p.get("in"), "required": p.get("required", False), "type": p.get("type") or p.get("schema", {}).get("type")} for p in params if isinstance(p, dict)],
+                "security": op.get("security", resolved.get("security", [])),
+                "response_schema": schema,
+            })
+    return result
+
+
+class Catalog:
+    def __init__(self, root: Path | None = None):
+        self.root = root or Path(os.getenv("LIVE_API_CATALOG_DIR", ".live_api"))
+
+    def _folder(self, user: str) -> Path:
+        return self.root / hashlib.sha256(user.encode()).hexdigest()
+
+    def list(self, user: str) -> list[dict]:
+        folder = self._folder(user)
+        if not folder.exists():
+            return []
+        return [json.loads(p.read_text(encoding="utf-8")) for p in folder.glob("*.json")]
+
+    def get(self, user: str, source_id: str) -> dict | None:
+        if not re.fullmatch(r"[0-9a-f]{32}", source_id):
+            return None
+        path = self._folder(user) / f"{source_id}.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    def create(self, user: str, source: SourceInput) -> dict:
+        public_https_url(source.base_url)
+        if len(json.dumps(source.spec).encode("utf-8")) > 2_000_000:
+            raise ValueError("Especificação excede 2 MB")
+        if urlparse(source.base_url).query or urlparse(source.base_url).fragment:
+            raise ValueError("URL base não pode conter query ou fragmento")
+        ops = operations(source.spec)
+        by_id = {op["operation_id"]: op for op in ops}
+        if len(by_id) != len(ops):
+            raise ValueError("operationId duplicado na especificação")
+        names = set()
+        for dataset in source.datasets:
+            op = by_id.get(dataset.operation_id)
+            if not op or op["method"] != "GET":
+                raise ValueError(f"Operação GET não encontrada: {dataset.operation_id}")
+            if not op["path"].startswith("/") or any(segment == ".." for segment in op["path"].split("/")) or "?" in op["path"] or "#" in op["path"]:
+                raise ValueError("Caminho de operação inválido")
+            if dataset.name.lower() in names:
+                raise ValueError("Nomes de dataset duplicados")
+            names.add(dataset.name.lower())
+        if source.auth.get("kind") not in {"none", "api_key", "basic_auth", "oauth2_generic", "oauth2_client_credentials"}:
+            raise ValueError("Tipo de autenticação não suportado")
+        if source.auth.get("kind") == "api_key" and source.auth.get("send_as", "header") != "header":
+            raise ValueError("Live SQL aceita API Key apenas em header")
+        allowed_auth_fields = {"kind", "key_env", "header_name", "send_as", "key_prefix", "username_env", "password_env", "client_id_env", "client_secret_env", "token_url_env", "redirect_uri_env", "scope_env", "tenant_id_env"}
+        if set(source.auth) - allowed_auth_fields:
+            raise ValueError("Credenciais devem ser referências a variáveis de ambiente, não valores")
+        for field, value in source.auth.items():
+            if field.endswith("_env") and (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", value)):
+                raise ValueError(f"Referência de variável inválida: {field}")
+        if source.auth.get("kind") == "api_key" and not source.auth.get("key_env"):
+            raise ValueError("Informe a variável da API Key")
+        if source.auth.get("kind") == "basic_auth" and not (source.auth.get("username_env") and source.auth.get("password_env")):
+            raise ValueError("Informe as variáveis de usuário e senha")
+        if source.auth.get("header_name") and not re.fullmatch(r"[A-Za-z0-9-]+", source.auth["header_name"]):
+            raise ValueError("Nome do header inválido")
+        if source.auth.get("key_prefix", "") not in {"", "Bearer ", "Token "}:
+            raise ValueError("Prefixo de autenticação permitido: Bearer ou Token")
+        record = source.model_dump()
+        record.update({"id": uuid4().hex, "operations": ops})
+        folder = self._folder(user)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{record['id']}.json"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
+        return record
+
+    def sync(self, user: str, source_id: str, spec: dict) -> tuple[dict, dict]:
+        current = self.get(user, source_id)
+        if current is None:
+            raise ValueError("Fonte não encontrada")
+        new_ops = operations(spec)
+        before = {op["operation_id"] for op in current["operations"]}
+        after = {op["operation_id"] for op in new_ops}
+        missing = {dataset["operation_id"] for dataset in current["datasets"]} - after
+        if missing:
+            raise ValueError("Sincronização removeria operações mapeadas: " + ", ".join(sorted(missing)))
+        for dataset in current["datasets"]:
+            op = next(op for op in new_ops if op["operation_id"] == dataset["operation_id"])
+            if op["method"] != "GET" or not op["path"].startswith("/") or any(segment == ".." for segment in op["path"].split("/")):
+                raise ValueError("Sincronização alteraria uma operação GET mapeada")
+        current["spec"] = spec
+        current["operations"] = new_ops
+        path = self._folder(user) / f"{source_id}.json"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
+        return current, {"added": sorted(after - before), "removed": sorted(before - after), "unchanged": len(after & before)}
