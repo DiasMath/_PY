@@ -51,13 +51,13 @@ e alimenta o grid existente. O executor MySQL não foi alterado.
 Abra PowerShell na raiz do repositório `_PY`:
 
 ```powershell
-py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-live.txt
+py -3.13 -m venv .venv-live
+.\.venv-live\Scripts\python.exe -m pip install -r requirements-live.txt
 $bytes = New-Object byte[] 32
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $key = [BitConverter]::ToString($bytes).Replace('-', '')
 Add-Content -LiteralPath .env.live -Value "LIVE_API_INTERNAL_KEY=$key"
-.\.venv\Scripts\python.exe -m uvicorn core.live_api.app:app --host 127.0.0.1 --port 8001 --workers 1
+.\.venv-live\Scripts\python.exe -m uvicorn core.live_api.app:app --host 127.0.0.1 --port 8001 --workers 1
 ```
 
 Guarde o mesmo valor de `$key` em `Portal-DataMat/.env.local` sem apagar as
@@ -67,11 +67,12 @@ Portal:
 ```powershell
 Add-Content -LiteralPath .env.local -Value 'LIVE_API_URL=http://127.0.0.1:8001'
 Add-Content -LiteralPath .env.local -Value 'LIVE_API_INTERNAL_KEY=COLE_A_MESMA_CHAVE'
-npm ci
 npm run dev
 ```
 
-O Portal fica em `http://localhost:3000`; o FastAPI só escuta em
+No checkout local já existente do Portal, use o `node_modules` atual; não
+rode `npm ci` sobre alterações locais de `package.json`/`package-lock.json`
+sem revisá-las. O Portal fica em `http://localhost:3000`; o FastAPI só escuta em
 `127.0.0.1:8001`. Os dois processos precisam usar a mesma chave. Para
 encerrá-los, pressione `Ctrl+C` em cada terminal. `LIVE_API_CATALOG_DIR`
 é opcional e define o diretório do catálogo (padrão `.live_api/`).
@@ -159,7 +160,7 @@ não imponha truncamento oculto; essa decisão depende do contrato da fonte.
 
 ```powershell
 # Na raiz de _PY, após instalar requirements-live.txt
-.\.venv\Scripts\python.exe -m unittest core.tests.test_live_api -v
+.\.venv-live\Scripts\python.exe -m unittest core.tests.test_live_api -v
 # Na raiz de Portal-DataMat
 npm run build
 npm run lint

@@ -1,6 +1,7 @@
 __pycache__
 .pytest_cache
 .venv
+.venv-live/
 .live_api/
 .env.live
 
