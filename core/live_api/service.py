@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import json
 import os
 import re
@@ -62,6 +63,65 @@ def plan(sql: str, source: dict) -> list[dict]:
     if not datasets:
         raise ValueError("A consulta precisa referenciar um dataset")
     return datasets
+
+
+def bind_sql_parameters(sql: str, source: dict, datasets: list[dict], supplied: dict) -> dict:
+    """Bind literal equality predicates to documented HTTP parameters.
+
+    The SQL predicate is left intact so DuckDB still verifies the returned data.
+    OR, expressions, and ambiguous dataset matches are never pushed to HTTP.
+    """
+    tree = parse(sql, read="duckdb")[0]
+    bound = deepcopy(supplied)
+    by_name = {dataset["name"].lower(): dataset for dataset in datasets}
+    operations_by_id = {op["operation_id"]: op for op in source["operations"]}
+
+    def equalities(node):
+        if isinstance(node, exp.And):
+            yield from equalities(node.left)
+            yield from equalities(node.right)
+        elif isinstance(node, exp.EQ):
+            yield node
+
+    for select in tree.find_all(exp.Select):
+        where = select.args.get("where")
+        if where is None:
+            continue
+        tables = []
+        from_clause = select.args.get("from_")
+        if from_clause is not None and isinstance(from_clause.this, exp.Table):
+            tables.append(from_clause.this)
+        tables.extend(join.this for join in select.args.get("joins", []) if isinstance(join.this, exp.Table))
+        aliases = {table.alias_or_name.lower(): table.name.lower() for table in tables if table.name.lower() in by_name}
+        scope_names = set(aliases.values())
+        for equality in equalities(where.this):
+            left, right = equality.left, equality.right
+            if isinstance(right, exp.Column) and isinstance(left, exp.Literal):
+                left, right = right, left
+            if not isinstance(left, exp.Column) or not isinstance(right, exp.Literal):
+                continue
+            candidates = []
+            for dataset in datasets:
+                if dataset["name"].lower() not in scope_names:
+                    continue
+                if left.table and aliases.get(left.table.lower()) != dataset["name"].lower():
+                    continue
+                op = operations_by_id[dataset["operation_id"]]
+                for param in op["parameters"]:
+                    if param["in"] in {"path", "query"} and param["name"].lower() == left.name.lower():
+                        candidates.append((dataset, param))
+            if len(candidates) != 1:
+                continue
+            dataset, param = candidates[0]
+            value = right.this if right.is_string else int(right.this) if right.this.isdigit() else float(right.this)
+            if value == "" and param["required"]:
+                raise ValueError(f"Preencha no WHERE o parâmetro obrigatório: {param['name']}")
+            target = bound.setdefault(dataset["name"], {}).setdefault(param["in"], {})
+            existing = target.get(param["name"])
+            if existing is not None and str(existing) != str(value):
+                raise ValueError(f"Valores conflitantes para o parâmetro: {param['name']}")
+            target[param["name"]] = value
+    return bound
 
 
 def at_path(payload: object, path: str | None) -> object:
@@ -168,6 +228,9 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         schema = op.get("response_schema") or {}
         props = schema.get("items", schema).get("properties", {})
         frame = pd.DataFrame(columns=list(props) or ["_empty"])
+    for name, value in {**path_values, **query_values}.items():
+        if name not in frame.columns:
+            frame[name] = value
     return frame, {"dataset": dataset["name"], "operation_id": op["operation_id"], "pages": pages, "records": len(rows), "complete": True, "reported_total": total}
 
 
@@ -184,6 +247,7 @@ class LiveService:
         if not source:
             raise ValueError("Fonte não encontrada")
         datasets = plan(sql, source)
+        parameters = bind_sql_parameters(sql, source, datasets, parameters or {})
         execution_id = uuid4().hex
         item = {"id": execution_id, "user": user, "source_id": source_id, "status": "queued", "cancel": Event(), "result": None, "error": None, "started_at": time.time(), "plan": {"datasets": [d["name"] for d in datasets], "max_http_attempts": min(len(datasets) * MAX_PAGES, MAX_TOTAL_PAGES) * 3}, "progress": None}
         with self.lock:
@@ -191,7 +255,7 @@ class LiveService:
             if sum(1 for value in self.executions.values() if value["status"] in {"queued", "running"}) >= 20 or sum(1 for value in self.executions.values() if value["user"] == user and value["status"] in {"queued", "running"}) >= 2:
                 raise ValueError("Limite de execuções simultâneas atingido")
             self.executions[execution_id] = item
-        self.pool.submit(self._run, item, source, datasets, sql, reuse, parameters or {})
+        self.pool.submit(self._run, item, source, datasets, sql, reuse, parameters)
         return execution_id
 
     def _run(self, item: dict, source: dict, datasets: list[dict], sql: str, reuse: bool, parameters: dict):

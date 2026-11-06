@@ -204,6 +204,26 @@ class Catalog:
         temp.replace(path)
         return record
 
+    def add_dataset(self, user: str, source_id: str, dataset: Dataset) -> dict:
+        current = self.get(user, source_id)
+        if current is None:
+            raise ValueError("Fonte não encontrada")
+        op = next((item for item in current["operations"] if item["operation_id"] == dataset.operation_id), None)
+        if not op or op["method"] != "GET":
+            raise ValueError("Operação GET não encontrada")
+        if not op["path"].startswith("/") or any(segment == ".." for segment in op["path"].split("/")) or "?" in op["path"] or "#" in op["path"]:
+            raise ValueError("Caminho de operação inválido")
+        if any(item["operation_id"] == dataset.operation_id for item in current["datasets"]):
+            raise ValueError("Operação já configurada")
+        if any(item["name"].lower() == dataset.name.lower() for item in current["datasets"]):
+            raise ValueError("Nome SQL já utilizado")
+        current["datasets"].append(dataset.model_dump())
+        path = self._folder(user) / f"{source_id}.json"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
+        return current
+
     def sync(self, user: str, source_id: str, spec: dict) -> tuple[dict, dict]:
         current = self.get(user, source_id)
         if current is None:

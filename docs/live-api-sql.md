@@ -14,6 +14,7 @@ nem abre MySQL. A conexão MySQL e suas rotas atuais permanecem independentes.
 - `POST /v1/sources`: `{name, base_url, spec, auth, datasets}` → fonte criada.
 - `GET /v1/sources`: fontes do usuário autenticado pelo proxy.
 - `GET /v1/sources/{id}/endpoints`: operações HTTP documentadas.
+- `POST /v1/sources/{id}/datasets`: configura uma operação GET já importada como dataset SQL.
 - `POST /v1/sources/{id}/sync`: compara versões e mantém datasets configurados.
 - `POST /v1/sources/{id}/execute`: `{sql, reuse?, parameters?}` → `execution_id`.
 - `GET /v1/executions/{id}`: status, resultado, estatísticas de coleta e erros.
@@ -83,9 +84,10 @@ encerrá-los, pressione `Ctrl+C` em cada terminal. `LIVE_API_CATALOG_DIR`
 
 ## Importar e consultar
 
-No Workbench, clique **Importar OpenAPI** na barra lateral. Informe nome,
+No Workbench, clique **Adicionar conexão → API REST · DuckDB**. Informe nome,
 tenant, URL base da API e URL HTTPS da especificação ou arquivo JSON/YAML.
-Clique **Analisar documentação**. Selecione explicitamente cada operação GET
+Clique **Analisar documentação**. A lista de importação mostra somente GETs.
+Selecione explicitamente cada operação GET
 consultável, dê um nome SQL único, informe o caminho da lista na resposta
 (por exemplo `data.items`) e escolha a paginação. Uma operação sem paginação
 deve ser marcada **Sem paginação** somente se seu contrato confirmar que a
@@ -107,9 +109,15 @@ para usuário e outra para senha. OAuth2 pode ser configurado pelo contrato
 HTTP usando apenas referências a variáveis de ambiente; o diálogo inicial
 expõe None, API Key e Basic Auth.
 
-Expanda a fonte na barra lateral e clique em uma operação GET mapeada. O
-Workbench abre `SELECT * FROM nome_dataset;`. Parâmetros obrigatórios de
-path/query são pedidos antes de abrir a aba e enviados separadamente do SQL.
+Expanda a fonte e depois o grupo de rota, como `store`, na barra lateral. A
+árvore mostra todos os GETs da especificação importada. Se um GET ainda não
+foi configurado, clique nele e salve seu nome SQL, caminho de registros e
+paginação para ativá-lo. O Workbench abre `SELECT * FROM nome_dataset;`.
+Parâmetros obrigatórios de path/query aparecem no `WHERE` inicial com valor
+vazio. Preencha esse valor no próprio editor antes de executar. Predicados de
+igualdade literal sobre parâmetros documentados são enviados à API e também
+permanecem no SQL para que o DuckDB confira o resultado. Predicados compostos
+com `OR` e mapeamentos ambíguos não são enviados à API.
 O editor usa autocomplete das tabelas e campos documentados. Consultas como
 estas são locais ao DuckDB, depois de uma coleta completa:
 
@@ -122,9 +130,9 @@ GROUP BY c.id;
 ```
 
 Os nomes das tabelas/colunas são exemplos; use os nomes efetivamente
-configurados e retornados pela API. `WHERE` é aplicado pelo DuckDB. O MVP
-não traduz predicados SQL para parâmetros HTTP. Use a operação de detalhe
-como dataset próprio para `/recurso/{id}`. `LIMIT` limita o resultado SQL,
+configurados e retornados pela API. `WHERE` é sempre aplicado pelo DuckDB.
+Filtros em colunas sem parâmetro HTTP documentado permanecem apenas locais.
+Use a operação de detalhe como dataset próprio para `/recurso/{id}`. `LIMIT` limita o resultado SQL,
 sem reduzir a coleta necessária para JOIN, GROUP BY ou ORDER BY.
 
 Marque **Reutilizar dados da sessão** para reaproveitar datasets já coletados
@@ -132,6 +140,7 @@ da mesma fonte e usuário. Desmarque para buscar dados atualizados. O botão
 **Encerrar sessão** remove esse cache em memória. **Sincronizar** aceita uma
 nova URL OpenAPI e conserva os mapeamentos; se uma operação mapeada sumir,
 o serviço recusa a sincronização para evitar uma fonte quebrada.
+O progresso de páginas e registros aparece na aba **Messages** do Workbench.
 
 ## Limites e segurança
 

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import requests
 
 from core.live_api.catalog import Catalog, SourceInput, operations, parse_spec, public_https_url
-from core.live_api.service import LiveService, extract, plan
+from core.live_api.service import LiveService, bind_sql_parameters, extract, plan
 from core.adapters.api_adapter import APISourceAdapter
 from threading import Event
 
@@ -21,7 +21,7 @@ SPEC = {
     "openapi": "3.0.3", "info": {"title": "Fixture", "version": "1"},
     "components": {"schemas": {"Item": {"type": "object", "properties": {"id": {"type": "integer"}, "group": {"type": "string"}}}}},
     "paths": {
-        "/items": {"get": {"operationId": "listItems", "responses": api_response({"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}}}})}},
+        "/items": {"get": {"operationId": "listItems", "parameters": [{"name": "group", "in": "query", "required": False, "schema": {"type": "string"}}], "responses": api_response({"type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}}}})}},
         "/groups": {"get": {"operationId": "listGroups", "responses": api_response({"type": "array", "items": {"type": "object", "properties": {"group": {"type": "string"}}}})}},
         "/items/{id}": {"get": {"operationId": "getItem", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}], "responses": api_response({"$ref": "#/components/schemas/Item"})}},
     },
@@ -75,6 +75,16 @@ class LiveApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.catalog.sync("alice", self.source["id"], updated)
 
+    def test_add_dataset_to_existing_source(self):
+        new_op = __import__("copy").deepcopy(SPEC)
+        new_op["paths"]["/inventory"] = {"get": {"operationId": "getInventory", "responses": api_response({"type": "object"})}}
+        source, _ = self.catalog.sync("alice", self.source["id"], new_op)
+        from core.live_api.catalog import Dataset
+        mapped = self.catalog.add_dataset("alice", source["id"], Dataset(name="store_inventory", operation_id="getInventory", pagination={"mode": "none"}))
+        self.assertIn("store_inventory", [d["name"] for d in mapped["datasets"]])
+        with self.assertRaises(ValueError):
+            self.catalog.add_dataset("alice", source["id"], Dataset(name="another", operation_id="getInventory", pagination={"mode": "none"}))
+
     def test_ssrf_private_host_rejected(self):
         with self.assertRaises(ValueError):
             public_https_url("https://127.0.0.1/private")
@@ -123,6 +133,34 @@ class LiveApiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 extract(self.source, self.source["datasets"][0], {}, Event(), time.monotonic() + 5, budget={"remaining": 0})
         self.assertEqual(calls[0][1]["limit"], 2)
+
+    def test_where_binds_http_parameters_and_preserves_local_filter(self):
+        detail = self.source["datasets"][2]
+        sql = "SELECT id FROM item_detail WHERE id = 42"
+        bound = bind_sql_parameters(sql, self.source, [detail], {})
+        self.assertEqual(bound["item_detail"]["path"]["id"], 42)
+        items = self.source["datasets"][0]
+        bound = bind_sql_parameters("SELECT id FROM items WHERE group = 'a'", self.source, [items], {})
+        self.assertEqual(bound["items"]["query"]["group"], "a")
+        self.assertEqual(bind_sql_parameters("SELECT * FROM items WHERE group = 'a' OR group = 'b'", self.source, [items], {}), {})
+        self.assertEqual(bind_sql_parameters("WITH x AS (SELECT * FROM items) SELECT * FROM x WHERE group = 'a'", self.source, [items], {}), {})
+        with self.assertRaises(ValueError):
+            bind_sql_parameters("SELECT * FROM item_detail WHERE id = ''", self.source, [detail], {})
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append((url, dict(params)))
+            return response({"id": 42, "group": "a"})
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", self.source["id"], sql)
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertTrue(calls[0][0].endswith("/items/42"))
+        self.assertEqual(result["result"]["rows"], [{"id": 42}])
 
     def test_join_cte_where_and_sessions(self):
         calls = []

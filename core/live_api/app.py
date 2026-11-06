@@ -11,7 +11,7 @@ from core.env import load_global_env
 load_global_env()
 load_dotenv('.env.live')
 
-from core.live_api.catalog import SourceInput, fetch_spec, operations, parse_spec
+from core.live_api.catalog import Dataset, SourceInput, fetch_spec, operations, parse_spec
 from core.live_api.service import LiveService
 
 
@@ -90,6 +90,16 @@ def endpoints(source_id: str, user: str = Depends(user_header)):
     if not source:
         raise HTTPException(404, "Fonte não encontrada")
     return source["operations"]
+
+
+@app.post("/v1/sources/{source_id}/datasets")
+def add_dataset(source_id: str, body: Dataset, user: str = Depends(user_header)):
+    try:
+        source = service.catalog.add_dataset(user, source_id, body)
+        service.close_session(user, source_id)
+        return {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/v1/sources/{source_id}/sync")
