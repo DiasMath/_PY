@@ -15,6 +15,7 @@ nem abre MySQL. A conexão MySQL e suas rotas atuais permanecem independentes.
 - `GET /v1/sources`: fontes do usuário autenticado pelo proxy.
 - `GET /v1/sources/{id}/endpoints`: operações HTTP documentadas.
 - `POST /v1/sources/{id}/datasets`: configura uma operação GET já importada como dataset SQL.
+- `POST /v1/sources/{id}/auto-map`: prepara em lote GETs ainda não mapeados quando a resposta JSON e a paginação estão suficientemente documentadas.
 - `POST /v1/sources/{id}/sync`: compara versões e mantém datasets configurados.
 - `POST /v1/sources/{id}/execute`: `{sql, reuse?, parameters?}` → `execution_id`.
 - `GET /v1/executions/{id}`: status, resultado, estatísticas de coleta e erros.
@@ -87,8 +88,10 @@ encerrá-los, pressione `Ctrl+C` em cada terminal. `LIVE_API_CATALOG_DIR`
 No Workbench, clique **Adicionar conexão → API REST · DuckDB**. Informe nome,
 tenant, URL base da API e URL HTTPS da especificação ou arquivo JSON/YAML.
 Clique **Analisar documentação**. A lista de importação mostra somente GETs.
-Selecione explicitamente cada operação GET
-consultável, dê um nome SQL único, informe o caminho da lista na resposta
+GETs com resposta JSON e sem paginação ambígua são pré-selecionados com nomes
+SQL derivados da rota e caminho de registros inferido quando há uma única lista.
+Revise a seleção; operações com parâmetros ou paginação ambíguos exigem ajuste
+manual. Para cada operação que ajustar, dê um nome SQL único e informe o caminho da lista na resposta
 (por exemplo `data.items`) e escolha a paginação. Uma operação sem paginação
 deve ser marcada **Sem paginação** somente se seu contrato confirmar que a
 resposta representa o conjunto completo. Para paginação por página, informe
@@ -111,10 +114,14 @@ expõe None, API Key e Basic Auth.
 
 Expanda a fonte e depois o grupo de rota, como `store`, na barra lateral. A
 árvore mostra todos os GETs da especificação importada. Se um GET ainda não
-foi configurado, clique nele e salve seu nome SQL, caminho de registros e
-paginação para ativá-lo. O Workbench abre `SELECT * FROM nome_dataset;`.
+foi configurado, clique nele: o Portal tentará preparar em lote todos os GETs
+compatíveis. Para uma fonte importada antes desta melhoria, use também o botão
+**Preparar GETs**. Se a documentação não permitir inferência segura, o Portal
+pedirá nome SQL, caminho de registros e paginação. O Workbench abre
+`SELECT * FROM nome_dataset;`.
 Parâmetros obrigatórios de path/query aparecem no `WHERE` inicial com valor
-vazio. Preencha esse valor no próprio editor antes de executar. Predicados de
+vazio. Substitua `''` pelo valor real no próprio editor, por exemplo
+`WHERE status = 'available'`; um valor vazio é recusado. Predicados de
 igualdade literal sobre parâmetros documentados são enviados à API e também
 permanecem no SQL para que o DuckDB confira o resultado. Predicados compostos
 com `OR` e mapeamentos ambíguos não são enviados à API.

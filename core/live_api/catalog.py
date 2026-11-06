@@ -137,6 +137,55 @@ def operations(spec: dict) -> list[dict]:
     return result
 
 
+def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> tuple[list[Dataset], list[dict]]:
+    """Suggest only GETs whose JSON response and paging are documented enough.
+
+    No HTTP request is made here. Unsupported operations remain discoverable.
+    """
+    existing = existing or []
+    mapped_ids = {item["operation_id"] for item in existing}
+    names = {item["name"].lower() for item in existing}
+    selected: list[Dataset] = []
+    skipped: list[dict] = []
+    for op in ops:
+        if op["method"] != "GET" or op["operation_id"] in mapped_ids:
+            continue
+        reason = None
+        schema = op.get("response_schema") or {}
+        if schema.get("type") not in {"array", "object"}:
+            reason = "Resposta JSON não documentada como objeto ou lista"
+        elif any(p.get("required") and p.get("in") in {"path", "query"} and p.get("type") not in {"string", "integer", "number", "boolean"} for p in op["parameters"]):
+            reason = "Parâmetro obrigatório precisa de configuração manual"
+        elif any(p.get("in") == "query" and re.search(r"(?:page|limit|size|offset|cursor|next)", p.get("name") or "", re.I) for p in op["parameters"]):
+            reason = "Paginação precisa de configuração manual"
+        elif not op["path"].startswith("/") or any(part == ".." for part in op["path"].split("/")):
+            reason = "Caminho GET inválido"
+        properties = schema.get("properties") or {}
+        arrays = [key for key, value in properties.items() if key.lower() in {"items", "data", "results", "records", "content"} and isinstance(value, dict) and value.get("type") == "array"]
+        if not reason and len(arrays) > 1:
+            reason = "Várias listas na resposta; selecione o caminho dos registros"
+        if reason:
+            skipped.append({"operation_id": op["operation_id"], "path": op["path"], "reason": reason})
+            continue
+        data_path = arrays[0] if arrays else None
+        parts = []
+        for segment in op["path"].strip("/").split("/"):
+            parameter = segment.startswith("{") and segment.endswith("}")
+            part = ("by_" + segment[1:-1]) if parameter else segment
+            parts.append(re.sub(r"[^A-Za-z0-9_]", "_", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", part)).lower())
+        base = "_".join(parts).strip("_") or "api_result"
+        if not re.match(r"[A-Za-z_]", base):
+            base = "_" + base
+        name = base
+        suffix = 2
+        while name.lower() in names:
+            name = f"{base}_{suffix}"
+            suffix += 1
+        names.add(name.lower())
+        selected.append(Dataset(name=name, operation_id=op["operation_id"], data_path=data_path, pagination=Pagination(mode="none")))
+    return selected, skipped
+
+
 class Catalog:
     def __init__(self, root: Path | None = None):
         self.root = root or Path(os.getenv("LIVE_API_CATALOG_DIR", ".live_api"))
@@ -223,6 +272,19 @@ class Catalog:
         temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
         temp.replace(path)
         return current
+
+    def auto_map(self, user: str, source_id: str) -> tuple[dict, dict]:
+        current = self.get(user, source_id)
+        if current is None:
+            raise ValueError("Fonte não encontrada")
+        selected, skipped = suggested_datasets(current["operations"], current["datasets"])
+        if selected:
+            current["datasets"].extend(item.model_dump() for item in selected)
+            path = self._folder(user) / f"{source_id}.json"
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+            temp.replace(path)
+        return current, {"added": [item.name for item in selected], "skipped": skipped}
 
     def sync(self, user: str, source_id: str, spec: dict) -> tuple[dict, dict]:
         current = self.get(user, source_id)

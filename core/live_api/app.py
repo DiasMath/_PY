@@ -11,7 +11,7 @@ from core.env import load_global_env
 load_global_env()
 load_dotenv('.env.live')
 
-from core.live_api.catalog import Dataset, SourceInput, fetch_spec, operations, parse_spec
+from core.live_api.catalog import Dataset, SourceInput, fetch_spec, operations, parse_spec, suggested_datasets
 from core.live_api.service import LiveService
 
 
@@ -55,7 +55,9 @@ def preview(body: PreviewRequest, user: str = Depends(user_header)):
         raise HTTPException(400, "Forneça texto ou URL da especificação")
     try:
         spec = parse_spec(body.spec_text) if body.spec_text else fetch_spec(body.spec_url or "")
-        return {"spec": spec, "operations": operations(spec)}
+        ops = operations(spec)
+        suggested, skipped = suggested_datasets(ops)
+        return {"spec": spec, "operations": ops, "suggested_datasets": [item.model_dump() for item in suggested], "skipped": skipped}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
@@ -98,6 +100,16 @@ def add_dataset(source_id: str, body: Dataset, user: str = Depends(user_header))
         source = service.catalog.add_dataset(user, source_id, body)
         service.close_session(user, source_id)
         return {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/v1/sources/{source_id}/auto-map")
+def auto_map(source_id: str, user: str = Depends(user_header)):
+    try:
+        source, summary = service.catalog.auto_map(user, source_id)
+        service.close_session(user, source_id)
+        return {"source": {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}, **summary}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

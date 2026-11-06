@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import requests
 
-from core.live_api.catalog import Catalog, SourceInput, operations, parse_spec, public_https_url
+from core.live_api.catalog import Catalog, SourceInput, operations, parse_spec, public_https_url, suggested_datasets
 from core.live_api.service import LiveService, bind_sql_parameters, extract, plan
 from core.adapters.api_adapter import APISourceAdapter
 from threading import Event
@@ -84,6 +84,21 @@ class LiveApiTests(unittest.TestCase):
         self.assertIn("store_inventory", [d["name"] for d in mapped["datasets"]])
         with self.assertRaises(ValueError):
             self.catalog.add_dataset("alice", source["id"], Dataset(name="another", operation_id="getInventory", pagination={"mode": "none"}))
+
+    def test_auto_map_gets_without_overwriting_existing_mapping(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/store/inventory"] = {"get": {"operationId": "getInventory", "responses": api_response({"type": "object", "additionalProperties": {"type": "integer"}})}}
+        updated["paths"]["/auth/logout"] = {"get": {"operationId": "logout", "responses": {"204": {}}}}
+        updated["paths"]["/cursor-items"] = {"get": {"operationId": "cursorItems", "parameters": [{"name": "cursor", "in": "query", "schema": {"type": "string"}}], "responses": api_response({"type": "array", "items": {"type": "object"}})}}
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        suggestions, skipped = suggested_datasets(source["operations"], source["datasets"])
+        self.assertEqual([item.name for item in suggestions], ["store_inventory"])
+        self.assertEqual({item["operation_id"] for item in skipped}, {"logout", "cursorItems"})
+        mapped, summary = self.catalog.auto_map("alice", source["id"])
+        self.assertEqual(summary["added"], ["store_inventory"])
+        self.assertEqual(mapped["datasets"][:len(self.source["datasets"])], self.source["datasets"])
+        _, again = self.catalog.auto_map("alice", source["id"])
+        self.assertEqual(again["added"], [])
 
     def test_mapped_inventory_object_executes_as_one_row(self):
         updated = __import__("copy").deepcopy(SPEC)
@@ -162,6 +177,10 @@ class LiveApiTests(unittest.TestCase):
         items = self.source["datasets"][0]
         bound = bind_sql_parameters("SELECT id FROM items WHERE group = 'a'", self.source, [items], {})
         self.assertEqual(bound["items"]["query"]["group"], "a")
+        required_source = __import__("copy").deepcopy(self.source)
+        next(op for op in required_source["operations"] if op["operation_id"] == "listItems")["parameters"][0]["required"] = True
+        with self.assertRaisesRegex(ValueError, "Preencha no WHERE"):
+            bind_sql_parameters("-- informe o valor\nSELECT * FROM items WHERE group = ''", required_source, [items], {})
         self.assertEqual(bind_sql_parameters("SELECT * FROM items WHERE group = 'a' OR group = 'b'", self.source, [items], {}), {})
         self.assertEqual(bind_sql_parameters("WITH x AS (SELECT * FROM items) SELECT * FROM x WHERE group = 'a'", self.source, [items], {}), {})
         with self.assertRaises(ValueError):
