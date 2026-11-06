@@ -125,7 +125,9 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["limit"], 2)
 
     def test_join_cte_where_and_sessions(self):
+        calls = []
         def fake_request(adapter, url, params, limiter):
+            calls.append(url)
             if url.endswith("/items"):
                 return response({"items": [{"id": 1, "group": "a"}, {"id": 2, "group": "a"}]} if params["page"] == 1 else {"items": []})
             return response([{"group": "a"}])
@@ -142,6 +144,26 @@ class LiveApiTests(unittest.TestCase):
             self.assertTrue(result["result"]["complete"])
             self.assertIsNone(service.get("bob", eid))
             self.assertNotIn(("bob", self.source["id"]), service.sessions)
+            request_count = len(calls)
+            second_id = service.start("alice", self.source["id"], "SELECT id FROM items WHERE id = 1", True, {"items": {"path": {}, "query": {}}})
+            for _ in range(100):
+                second = service.get("alice", second_id)
+                if second["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(second["status"], "completed", second["error"])
+            # Different parameter shape from the first execution safely refetches.
+            self.assertGreater(len(calls), request_count)
+            request_count = len(calls)
+            third_id = service.start("alice", self.source["id"], "SELECT id FROM items WHERE id = 1", True, {"items": {"path": {}, "query": {}}})
+            for _ in range(100):
+                third = service.get("alice", third_id)
+                if third["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(third["status"], "completed", third["error"])
+            self.assertEqual(len(calls), request_count)
+            self.assertTrue(third["result"]["collection"][0]["reused"])
             service.close_session("alice", self.source["id"])
             self.assertNotIn(("alice", self.source["id"]), service.sessions)
 

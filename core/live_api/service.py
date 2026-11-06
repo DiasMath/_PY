@@ -201,22 +201,28 @@ class LiveService:
         started = time.monotonic()
         collection = []
         frames = {}
+        fingerprints = {}
         budget = {"remaining": MAX_TOTAL_PAGES}
         try:
             with self.lock:
+                if not reuse:
+                    self.sessions.pop(key, None)
                 session = self.sessions.get(key)
                 if session and time.time() - session["updated"] > SESSION_TTL:
                     self.sessions.pop(key, None)
                     session = None
                 if reuse and session:
                     frames = dict(session["frames"])
+                    fingerprints = dict(session["fingerprints"])
             for dataset in datasets:
                 name = dataset["name"]
-                if reuse and name in frames and not parameters.get(name):
+                fingerprint = json.dumps(parameters.get(name, {}), sort_keys=True)
+                if reuse and name in frames and fingerprints.get(name) == fingerprint:
                     collection.append({"dataset": name, "pages": 0, "records": len(frames[name]), "complete": True, "reused": True})
                     continue
                 frame, stats = extract(source, dataset, parameters, item["cancel"], deadline, lambda value: item.update(progress=value), budget)
                 frames[name] = frame
+                fingerprints[name] = fingerprint
                 collection.append(stats)
                 if sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) > 100_000_000:
                     raise ValueError("Execução excede o orçamento total de memória; nenhum resultado parcial foi retornado")
@@ -243,9 +249,9 @@ class LiveService:
                 rows = json.loads(result_df.to_json(orient="records", date_format="iso", default_handler=str))
                 item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select", "api_ms": api_ms, "sql_ms": sql_ms, "collection": collection, "complete": True}
                 item["status"] = "completed"
-                if reuse and not parameters and sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) < 100_000_000:
+                if reuse and sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) < 100_000_000:
                     with self.lock:
-                        self.sessions[key] = {"frames": frames, "updated": time.time()}
+                        self.sessions[key] = {"frames": frames, "fingerprints": fingerprints, "updated": time.time()}
             finally:
                 item.pop("connection", None)
                 con.close()
