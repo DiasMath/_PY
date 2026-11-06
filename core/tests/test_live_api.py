@@ -85,6 +85,26 @@ class LiveApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.catalog.add_dataset("alice", source["id"], Dataset(name="another", operation_id="getInventory", pagination={"mode": "none"}))
 
+    def test_mapped_inventory_object_executes_as_one_row(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/store/inventory"] = {"get": {"operationId": "getInventory", "responses": api_response({"type": "object", "additionalProperties": {"type": "integer"}})}}
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        from core.live_api.catalog import Dataset
+        self.catalog.add_dataset("alice", source["id"], Dataset(name="store_inventory", operation_id="getInventory", pagination={"mode": "none"}))
+        service = LiveService(self.catalog)
+        def fake_request(adapter, url, params, limiter):
+            self.assertTrue(url.endswith("/store/inventory"))
+            return response({"available": 7, "pending": 2})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", source["id"], "SELECT available, pending FROM store_inventory")
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["result"]["rows"], [{"available": 7, "pending": 2}])
+
     def test_ssrf_private_host_rejected(self):
         with self.assertRaises(ValueError):
             public_https_url("https://127.0.0.1/private")
