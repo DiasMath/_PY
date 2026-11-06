@@ -134,6 +134,8 @@ o serviço recusa a sincronização para evitar uma fonte quebrada.
   seguidos redirecionamentos. Referências `$ref` externas são recusadas.
 - Uma resposta HTTP pode ter até 8 MB; a especificação, 2 MB. Por dataset,
   o padrão permite 20 páginas, 50 mil registros e 100 MB de DataFrame.
+  Uma execução inteira permite até 40 páginas lógicas e 100 MB de DataFrames;
+  retries podem elevar as tentativas HTTP a até três por página.
   Resultado SQL permite até 10 mil linhas; DuckDB usa limite de 256 MB.
 - Uma execução tem orçamento de 90 segundos e até quatro workers no processo.
   Há no máximo duas execuções simultâneas por usuário e 20 no serviço.

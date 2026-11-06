@@ -113,6 +113,8 @@ class LiveApiTests(unittest.TestCase):
                 extract(self.source, self.source["datasets"][2], {}, Event(), time.monotonic() + 5)
             with self.assertRaises(ValueError):
                 extract(self.source, self.source["datasets"][0], {}, Event(), time.monotonic() - 1)
+            with self.assertRaises(ValueError):
+                extract(self.source, self.source["datasets"][0], {}, Event(), time.monotonic() + 5, budget={"remaining": 0})
         self.assertEqual(calls[0][1]["limit"], 2)
 
     def test_join_cte_where_and_sessions(self):

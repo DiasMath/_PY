@@ -18,6 +18,7 @@ from core.live_api.catalog import Catalog, public_https_url
 
 
 MAX_PAGES = int(os.getenv("LIVE_API_MAX_PAGES", "20"))
+MAX_TOTAL_PAGES = int(os.getenv("LIVE_API_MAX_TOTAL_PAGES", "40"))
 MAX_RECORDS = int(os.getenv("LIVE_API_MAX_RECORDS", "50000"))
 MAX_RESULTS = int(os.getenv("LIVE_API_MAX_RESULTS", "10000"))
 MAX_SECONDS = int(os.getenv("LIVE_API_MAX_SECONDS", "90"))
@@ -91,7 +92,7 @@ def _safe_http_get(url: str, **kwargs):
     return response
 
 
-def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None) -> tuple[pd.DataFrame, dict]:
+def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None, budget: dict | None = None) -> tuple[pd.DataFrame, dict]:
     op = next(o for o in source["operations"] if o["operation_id"] == dataset["operation_id"])
     path = op["path"]
     declared = {(p["name"], p["in"]): p for p in op["parameters"]}
@@ -118,6 +119,7 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
                                requests_per_minute=int(source.get("requests_per_minute", 60)),
                                _http_get=_safe_http_get)
     adapter._timeout = 10
+    adapter._max_retries = min(adapter._max_retries, 3)
     paging = dataset["pagination"]
     rows = []
     pages = 0
@@ -127,6 +129,10 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
             raise ValueError("Extração cancelada ou tempo limite excedido; nenhum resultado parcial foi retornado")
         if pages >= MAX_PAGES:
             raise ValueError("Orçamento de páginas atingido; nenhum resultado parcial foi retornado")
+        if budget is not None:
+            if budget["remaining"] <= 0:
+                raise ValueError("Orçamento total de requisições atingido; nenhum resultado parcial foi retornado")
+            budget["remaining"] -= 1
         params = dict(query_values)
         if paging["mode"] == "page":
             params[paging["page_param"]] = paging["start_page"] + pages
@@ -179,7 +185,7 @@ class LiveService:
             raise ValueError("Fonte não encontrada")
         datasets = plan(sql, source)
         execution_id = uuid4().hex
-        item = {"id": execution_id, "user": user, "source_id": source_id, "status": "queued", "cancel": Event(), "result": None, "error": None, "started_at": time.time(), "plan": {"datasets": [d["name"] for d in datasets], "max_requests": len(datasets) * MAX_PAGES}, "progress": None}
+        item = {"id": execution_id, "user": user, "source_id": source_id, "status": "queued", "cancel": Event(), "result": None, "error": None, "started_at": time.time(), "plan": {"datasets": [d["name"] for d in datasets], "max_http_attempts": min(len(datasets) * MAX_PAGES, MAX_TOTAL_PAGES) * 3}, "progress": None}
         with self.lock:
             self.executions = {key: value for key, value in self.executions.items() if time.time() - value["started_at"] < SESSION_TTL}
             if sum(1 for value in self.executions.values() if value["status"] in {"queued", "running"}) >= 20 or sum(1 for value in self.executions.values() if value["user"] == user and value["status"] in {"queued", "running"}) >= 2:
@@ -195,6 +201,7 @@ class LiveService:
         started = time.monotonic()
         collection = []
         frames = {}
+        budget = {"remaining": MAX_TOTAL_PAGES}
         try:
             with self.lock:
                 session = self.sessions.get(key)
@@ -208,9 +215,11 @@ class LiveService:
                 if reuse and name in frames and not parameters.get(name):
                     collection.append({"dataset": name, "pages": 0, "records": len(frames[name]), "complete": True, "reused": True})
                     continue
-                frame, stats = extract(source, dataset, parameters, item["cancel"], deadline, lambda value: item.update(progress=value))
+                frame, stats = extract(source, dataset, parameters, item["cancel"], deadline, lambda value: item.update(progress=value), budget)
                 frames[name] = frame
                 collection.append(stats)
+                if sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) > 100_000_000:
+                    raise ValueError("Execução excede o orçamento total de memória; nenhum resultado parcial foi retornado")
             api_ms = round((time.monotonic() - started) * 1000)
             if item["cancel"].is_set():
                 raise ValueError("Execução cancelada")

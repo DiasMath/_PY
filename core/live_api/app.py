@@ -96,6 +96,7 @@ def sync_source(source_id: str, body: PreviewRequest, user: str = Depends(user_h
     try:
         spec = parse_spec(body.spec_text) if body.spec_text else fetch_spec(body.spec_url or "")
         source, diff = service.catalog.sync(user, source_id, spec)
+        service.close_session(user, source_id)
         return {"source": {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}, "diff": diff}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
