@@ -89,6 +89,13 @@ class LiveApiTests(unittest.TestCase):
             with patch("core.adapters.api_adapter.time.sleep"):
                 self.assertTrue(adapter._make_request(adapter.full_endpoint_url, {}, adapter._main_rate_limiter).json()["ok"])
 
+    def test_legacy_adapter_environment_base_url(self):
+        with patch.dict("os.environ", {"API_BASE_URL": "https://legacy.example.com"}):
+            adapter = APISourceAdapter(endpoint="/items", auth={"kind": "none"}, requests_per_minute=None,
+                                       _http_get=lambda *args, **kwargs: response([{"id": 1}, {"id": 2}]))
+            self.assertEqual(adapter.full_endpoint_url, "https://legacy.example.com/items")
+            self.assertEqual(adapter.extract_raw(), [{"id": 1}, {"id": 2}])
+
     def test_sql_plan_and_rejection(self):
         sql = "WITH x AS (SELECT * FROM items) SELECT x.group, COUNT(*) FROM x JOIN groups g ON x.group=g.group GROUP BY x.group"
         self.assertEqual({d["name"] for d in plan(sql, self.source)}, {"items", "groups"})
