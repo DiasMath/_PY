@@ -11,7 +11,7 @@ from core.env import load_global_env
 load_global_env()
 load_dotenv('.env.live')
 
-from core.live_api.catalog import Dataset, SourceInput, fetch_spec, operations, parse_spec, suggested_datasets
+from core.live_api.catalog import Dataset, SourceInput, SourceUpdate, fetch_spec, operations, parse_spec, suggested_datasets, public_source
 from core.live_api.service import LiveService
 
 
@@ -66,14 +66,14 @@ def preview(body: PreviewRequest, user: str = Depends(user_header)):
 
 @app.get("/v1/sources")
 def list_sources(user: str = Depends(user_header)):
-    return [{"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]} for source in service.catalog.list(user)]
+    return [public_source(source) for source in service.catalog.list(user)]
 
 
 @app.post("/v1/sources")
 def create_source(body: SourceInput, user: str = Depends(user_header)):
     try:
         source = service.catalog.create(user, body)
-        return {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}
+        return public_source(source)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -83,7 +83,17 @@ def get_source(source_id: str, user: str = Depends(user_header)):
     source = service.catalog.get(user, source_id)
     if not source:
         raise HTTPException(404, "Fonte não encontrada")
-    return {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}
+    return public_source(source)
+
+
+@app.put("/v1/sources/{source_id}")
+def update_source(source_id: str, body: SourceUpdate, user: str = Depends(user_header)):
+    try:
+        source = service.catalog.update(user, source_id, body)
+        service.close_session(user, source_id)
+        return public_source(source)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/v1/sources/{source_id}/endpoints")
@@ -99,7 +109,7 @@ def add_dataset(source_id: str, body: Dataset, user: str = Depends(user_header))
     try:
         source = service.catalog.add_dataset(user, source_id, body)
         service.close_session(user, source_id)
-        return {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}
+        return public_source(source)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -109,7 +119,7 @@ def auto_map(source_id: str, user: str = Depends(user_header)):
     try:
         source, summary = service.catalog.auto_map(user, source_id)
         service.close_session(user, source_id)
-        return {"source": {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}, **summary}
+        return {"source": public_source(source), **summary}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -122,7 +132,7 @@ def sync_source(source_id: str, body: PreviewRequest, user: str = Depends(user_h
         spec = parse_spec(body.spec_text) if body.spec_text else fetch_spec(body.spec_url or "")
         source, diff = service.catalog.sync(user, source_id, spec)
         service.close_session(user, source_id)
-        return {"source": {"id": source["id"], "name": source["name"], "tenant_id": source["tenant_id"], "base_url": source["base_url"], "operations": source["operations"], "datasets": source["datasets"]}, "diff": diff}
+        return {"source": public_source(source), "diff": diff}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:

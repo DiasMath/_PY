@@ -68,6 +68,7 @@ class APISourceAdapter:
         _session: Optional[requests.Session] = None,
         _http_get: Optional[callable] = None,
         base_url: Optional[str] = None,
+        api_key_value: Optional[str] = None,
     ):
         self.endpoint = endpoint
         self.paging = paging or {}
@@ -99,10 +100,11 @@ class APISourceAdapter:
         self.full_endpoint_url = f"{self._base_url}/{endpoint.lstrip('/')}"
 
         self._auth_config = auth or {}
+        self._api_key_value = api_key_value
         self._auth_client: BaseAuthClient | None = None
         # Cria o client de auth se o kind não é "none" ou vazio
         # Qualquer auth type (oauth2, api_key, basic_auth, etc.) é suportado
-        if self._auth_config.get("kind") not in (None, "none"):
+        if self._auth_config.get("kind") not in (None, "none") and api_key_value is None:
             self._auth_client = self._setup_auth_client()
         
         self._main_rate_limiter = _RateLimiter(requests_per_minute)
@@ -142,6 +144,8 @@ class APISourceAdapter:
         - Basic Auth: usa Authorization: Basic {token}
         """
         headers = {"Accept": "application/json"}
+        if self._api_key_value is not None:
+            headers[self._auth_config.get("header_name", "X-API-Key")] = self._auth_config.get("key_prefix", "") + self._api_key_value
         
         if self._auth_client:
             # Tenta obter headers customizados do client (ex: API Key, Basic Auth)

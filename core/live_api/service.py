@@ -15,7 +15,7 @@ import requests
 from sqlglot import exp, parse
 
 from core.adapters.api_adapter import APISourceAdapter
-from core.live_api.catalog import Catalog, public_https_url
+from core.live_api.catalog import Catalog, public_https_url, api_key_value
 
 
 MAX_PAGES = int(os.getenv("LIVE_API_MAX_PAGES", "20"))
@@ -176,6 +176,7 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         raise ValueError("Rota possui parâmetros não preenchidos")
     auth = source["auth"]
     adapter = APISourceAdapter(endpoint=path, base_url=source["base_url"], auth=auth,
+                               api_key_value=api_key_value(auth),
                                requests_per_minute=int(source.get("requests_per_minute", 60)),
                                _http_get=_safe_http_get)
     adapter._timeout = 10

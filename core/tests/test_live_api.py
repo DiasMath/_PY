@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import requests
 
-from core.live_api.catalog import Catalog, SourceInput, operations, parse_spec, public_https_url, suggested_datasets
+from core.live_api.catalog import Catalog, SourceInput, SourceUpdate, api_key_value, public_source, operations, parse_spec, public_https_url, suggested_datasets
 from core.live_api.service import LiveService, bind_sql_parameters, extract, plan
 from core.adapters.api_adapter import APISourceAdapter
 from threading import Event
@@ -64,6 +64,26 @@ class LiveApiTests(unittest.TestCase):
         with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
             with self.assertRaises(ValueError):
                 self.catalog.create("alice", bad)
+
+    def test_api_key_encrypted_and_edit_persists_mapping(self):
+        with patch.dict("os.environ", {"LIVE_API_INTERNAL_KEY": "test-secret-long-enough-for-live-api-credentials"}):
+            with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+                created = self.catalog.create("alice", self.input.model_copy(update={"auth": {
+                    "kind": "api_key", "key_value": "private-test-key", "header_name": "X-Test"
+                }}))
+                datasets = [dict(item) for item in created["datasets"]]
+                datasets[0]["name"] = "renamed_items"
+                updated = self.catalog.update("alice", created["id"], SourceUpdate(
+                    name="Edited API", tenant_id="default", base_url="https://example.com",
+                    auth={"kind": "api_key", "header_name": "X-New"}, datasets=datasets,
+                ))
+            saved = (self.catalog._folder("alice") / f"{created['id']}.json").read_text()
+            self.assertNotIn("private-test-key", saved)
+            self.assertEqual(api_key_value(updated["auth"]), "private-test-key")
+            self.assertEqual(public_source(updated)["auth"], {"kind": "api_key", "header_name": "X-New", "has_key": True})
+            self.assertNotIn("key_ciphertext", str(public_source(updated)))
+            self.assertEqual(self.catalog.get("alice", created["id"])["datasets"][0]["name"], "renamed_items")
+            self.assertEqual(self.catalog.list("alice")[-1]["name"], "Edited API")
 
     def test_sync_preserves_mapping_and_rejects_removed_operation(self):
         updated = __import__("copy").deepcopy(SPEC)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import base64
 import ipaddress
 import json
 import os
@@ -15,6 +16,7 @@ import jsonref
 import requests
 import yaml
 from pydantic import BaseModel, Field, model_validator
+from cryptography.fernet import Fernet
 
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
@@ -109,6 +111,34 @@ class SourceInput(BaseModel):
     spec: dict
     auth: dict = Field(default_factory=lambda: {"kind": "none"})
     datasets: list[Dataset]
+
+
+class SourceUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    tenant_id: str = Field(pattern=r"^[A-Za-z_0-9-]{1,64}$")
+    base_url: str
+    auth: dict
+    datasets: list[Dataset]
+
+
+def _cipher() -> Fernet:
+    secret = os.getenv("LIVE_API_INTERNAL_KEY", "")
+    if len(secret) < 32:
+        raise ValueError("Configure LIVE_API_INTERNAL_KEY com pelo menos 32 caracteres para salvar API Keys")
+    key = hashlib.sha256(b"datamat-live-api-credentials-v1:" + secret.encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def api_key_value(auth: dict) -> str | None:
+    token = auth.get("key_ciphertext")
+    return _cipher().decrypt(token.encode()).decode() if token else None
+
+
+def public_source(source: dict) -> dict:
+    auth = source.get("auth", {"kind": "none"})
+    return {key: source[key] for key in ("id", "name", "tenant_id", "base_url", "operations", "datasets")} | {
+        "auth": {key: auth[key] for key in ("kind", "key_env", "header_name", "key_prefix", "username_env", "password_env") if key in auth} | {"has_key": bool(auth.get("key_ciphertext"))}
+    }
 
 
 def operations(spec: dict) -> list[dict]:
@@ -233,14 +263,16 @@ class Catalog:
             raise ValueError("Tipo de autenticação não suportado")
         if source.auth.get("kind") == "api_key" and source.auth.get("send_as", "header") != "header":
             raise ValueError("Live SQL aceita API Key apenas em header")
-        allowed_auth_fields = {"kind", "key_env", "header_name", "send_as", "key_prefix", "username_env", "password_env", "client_id_env", "client_secret_env", "token_url_env", "redirect_uri_env", "scope_env", "tenant_id_env"}
+        allowed_auth_fields = {"kind", "key_env", "key_value", "header_name", "send_as", "key_prefix", "username_env", "password_env", "client_id_env", "client_secret_env", "token_url_env", "redirect_uri_env", "scope_env", "tenant_id_env"}
         if set(source.auth) - allowed_auth_fields:
-            raise ValueError("Credenciais devem ser referências a variáveis de ambiente, não valores")
+            raise ValueError("Campo de autenticação não suportado")
         for field, value in source.auth.items():
             if field.endswith("_env") and (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", value)):
                 raise ValueError(f"Referência de variável inválida: {field}")
-        if source.auth.get("kind") == "api_key" and not source.auth.get("key_env"):
-            raise ValueError("Informe a variável da API Key")
+        if source.auth.get("kind") == "api_key" and not (source.auth.get("key_env") or source.auth.get("key_value")):
+            raise ValueError("Informe a API Key ou sua variável de ambiente")
+        if "key_value" in source.auth and (source.auth.get("kind") != "api_key" or not isinstance(source.auth["key_value"], str) or not 1 <= len(source.auth["key_value"]) <= 4096):
+            raise ValueError("API Key inválida")
         if source.auth.get("kind") == "basic_auth" and not (source.auth.get("username_env") and source.auth.get("password_env")):
             raise ValueError("Informe as variáveis de usuário e senha")
         if source.auth.get("header_name") and not re.fullmatch(r"[A-Za-z0-9-]+", source.auth["header_name"]):
@@ -248,6 +280,8 @@ class Catalog:
         if source.auth.get("key_prefix", "") not in {"", "Bearer ", "Token "}:
             raise ValueError("Prefixo de autenticação permitido: Bearer ou Token")
         record = source.model_dump()
+        if record["auth"].get("key_value"):
+            record["auth"]["key_ciphertext"] = _cipher().encrypt(record["auth"].pop("key_value").encode()).decode()
         record.update({"id": uuid4().hex, "operations": ops})
         automatic, _ = suggested_datasets(ops, record["datasets"])
         record["datasets"].extend(item.model_dump() for item in automatic)
@@ -258,6 +292,41 @@ class Catalog:
         temp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         temp.replace(path)
         return record
+
+    def update(self, user: str, source_id: str, update: SourceUpdate) -> dict:
+        with self._write_lock:
+            current = self.get(user, source_id)
+            if current is None:
+                raise ValueError("Fonte não encontrada")
+            auth = dict(update.auth)
+            if auth.get("kind") == "api_key" and not auth.get("key_value") and not auth.get("key_env") and current["auth"].get("key_ciphertext"):
+                auth["key_env"] = "LIVE_API_PRESERVED_KEY"
+                preserve_key = True
+            else:
+                preserve_key = False
+            # Validate the complete source without writing a second record.
+            candidate = SourceInput(name=update.name, tenant_id=update.tenant_id, base_url=update.base_url,
+                                    spec=current["spec"], auth=auth, datasets=update.datasets)
+            validated = self._validated_record(candidate)
+            if preserve_key:
+                validated["auth"].pop("key_env", None)
+                validated["auth"]["key_ciphertext"] = current["auth"]["key_ciphertext"]
+            current.update({key: validated[key] for key in ("name", "tenant_id", "base_url", "auth", "datasets")})
+            self._write(user, source_id, current)
+            return current
+
+    def _validated_record(self, source: SourceInput) -> dict:
+        # Reuse create's validation path against a temporary catalog so no
+        # invalid edit can replace the existing source.
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            return Catalog(Path(folder)).create("validation", source)
+
+    def _write(self, user: str, source_id: str, record: dict) -> None:
+        path = self._folder(user) / f"{source_id}.json"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
 
     def add_dataset(self, user: str, source_id: str, dataset: Dataset) -> dict:
         current = self.get(user, source_id)
