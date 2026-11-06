@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import socket
+from threading import RLock
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -189,6 +190,7 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
 class Catalog:
     def __init__(self, root: Path | None = None):
         self.root = root or Path(os.getenv("LIVE_API_CATALOG_DIR", ".live_api"))
+        self._write_lock = RLock()
 
     def _folder(self, user: str) -> Path:
         return self.root / hashlib.sha256(user.encode()).hexdigest()
@@ -197,7 +199,9 @@ class Catalog:
         folder = self._folder(user)
         if not folder.exists():
             return []
-        return [json.loads(p.read_text(encoding="utf-8")) for p in folder.glob("*.json")]
+        # Upgrade older imports on first read. This is idempotent and keeps
+        # every user-configured dataset unchanged.
+        return [self.auto_map(user, path.stem)[0] for path in folder.glob("*.json")]
 
     def get(self, user: str, source_id: str) -> dict | None:
         if not re.fullmatch(r"[0-9a-f]{32}", source_id):
@@ -245,6 +249,8 @@ class Catalog:
             raise ValueError("Prefixo de autenticação permitido: Bearer ou Token")
         record = source.model_dump()
         record.update({"id": uuid4().hex, "operations": ops})
+        automatic, _ = suggested_datasets(ops, record["datasets"])
+        record["datasets"].extend(item.model_dump() for item in automatic)
         folder = self._folder(user)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{record['id']}.json"
@@ -274,17 +280,18 @@ class Catalog:
         return current
 
     def auto_map(self, user: str, source_id: str) -> tuple[dict, dict]:
-        current = self.get(user, source_id)
-        if current is None:
-            raise ValueError("Fonte não encontrada")
-        selected, skipped = suggested_datasets(current["operations"], current["datasets"])
-        if selected:
-            current["datasets"].extend(item.model_dump() for item in selected)
-            path = self._folder(user) / f"{source_id}.json"
-            temp = path.with_suffix(".tmp")
-            temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
-            temp.replace(path)
-        return current, {"added": [item.name for item in selected], "skipped": skipped}
+        with self._write_lock:
+            current = self.get(user, source_id)
+            if current is None:
+                raise ValueError("Fonte não encontrada")
+            selected, skipped = suggested_datasets(current["operations"], current["datasets"])
+            if selected:
+                current["datasets"].extend(item.model_dump() for item in selected)
+                path = self._folder(user) / f"{source_id}.json"
+                temp = path.with_suffix(".tmp")
+                temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+                temp.replace(path)
+            return current, {"added": [item.name for item in selected], "skipped": skipped}
 
     def sync(self, user: str, source_id: str, spec: dict) -> tuple[dict, dict]:
         current = self.get(user, source_id)
@@ -302,6 +309,8 @@ class Catalog:
                 raise ValueError("Sincronização alteraria uma operação GET mapeada")
         current["spec"] = spec
         current["operations"] = new_ops
+        automatic, _ = suggested_datasets(new_ops, current["datasets"])
+        current["datasets"].extend(item.model_dump() for item in automatic)
         path = self._folder(user) / f"{source_id}.json"
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")

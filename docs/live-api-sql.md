@@ -114,10 +114,10 @@ expõe None, API Key e Basic Auth.
 
 Expanda a fonte e depois o grupo de rota, como `store`, na barra lateral. A
 árvore mostra todos os GETs da especificação importada. Se um GET ainda não
-foi configurado, clique nele: o Portal tentará preparar em lote todos os GETs
-compatíveis. Para uma fonte importada antes desta melhoria, use também o botão
-**Preparar GETs**. Se a documentação não permitir inferência segura, o Portal
-pedirá nome SQL, caminho de registros e paginação. O Workbench abre
+foi configurado, a documentação não permitiu inferir uma resposta tabular ou
+paginação com segurança. Nesse caso, clique nele para fornecer os detalhes que
+faltam. GETs compatíveis de fontes importadas em versões anteriores são
+configurados automaticamente ao carregar a lista de fontes. O Workbench abre
 `SELECT * FROM nome_dataset;`.
 Parâmetros obrigatórios de path/query aparecem no `WHERE` inicial com valor
 vazio. Substitua `''` pelo valor real no próprio editor, por exemplo

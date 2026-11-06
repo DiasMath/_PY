@@ -70,14 +70,15 @@ class LiveApiTests(unittest.TestCase):
         updated["paths"]["/new"] = {"get": {"operationId": "newOperation", "responses": api_response({"type": "array", "items": {"type": "object"}})}}
         source, diff = self.catalog.sync("alice", self.source["id"], updated)
         self.assertEqual(diff["added"], ["newOperation"])
-        self.assertEqual(source["datasets"], self.source["datasets"])
+        self.assertEqual(source["datasets"][:len(self.source["datasets"])], self.source["datasets"])
+        self.assertIn("new", [item["name"] for item in source["datasets"]])
         del updated["paths"]["/items"]
         with self.assertRaises(ValueError):
             self.catalog.sync("alice", self.source["id"], updated)
 
     def test_add_dataset_to_existing_source(self):
         new_op = __import__("copy").deepcopy(SPEC)
-        new_op["paths"]["/inventory"] = {"get": {"operationId": "getInventory", "responses": api_response({"type": "object"})}}
+        new_op["paths"]["/inventory"] = {"get": {"operationId": "getInventory", "parameters": [{"name": "cursor", "in": "query", "schema": {"type": "string"}}], "responses": api_response({"type": "object"})}}
         source, _ = self.catalog.sync("alice", self.source["id"], new_op)
         from core.live_api.catalog import Dataset
         mapped = self.catalog.add_dataset("alice", source["id"], Dataset(name="store_inventory", operation_id="getInventory", pagination={"mode": "none"}))
@@ -91,11 +92,15 @@ class LiveApiTests(unittest.TestCase):
         updated["paths"]["/auth/logout"] = {"get": {"operationId": "logout", "responses": {"204": {}}}}
         updated["paths"]["/cursor-items"] = {"get": {"operationId": "cursorItems", "parameters": [{"name": "cursor", "in": "query", "schema": {"type": "string"}}], "responses": api_response({"type": "array", "items": {"type": "object"}})}}
         source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        # Simulate a source imported by an older version before auto mapping.
+        source["datasets"] = [item for item in source["datasets"] if item["operation_id"] != "getInventory"]
+        path = self.catalog._folder("alice") / f"{source['id']}.json"
+        path.write_text(__import__("json").dumps(source), encoding="utf-8")
         suggestions, skipped = suggested_datasets(source["operations"], source["datasets"])
         self.assertEqual([item.name for item in suggestions], ["store_inventory"])
         self.assertEqual({item["operation_id"] for item in skipped}, {"logout", "cursorItems"})
-        mapped, summary = self.catalog.auto_map("alice", source["id"])
-        self.assertEqual(summary["added"], ["store_inventory"])
+        mapped = self.catalog.list("alice")[0]
+        self.assertIn("store_inventory", [item["name"] for item in mapped["datasets"]])
         self.assertEqual(mapped["datasets"][:len(self.source["datasets"])], self.source["datasets"])
         _, again = self.catalog.auto_map("alice", source["id"])
         self.assertEqual(again["added"], [])
@@ -104,8 +109,7 @@ class LiveApiTests(unittest.TestCase):
         updated = __import__("copy").deepcopy(SPEC)
         updated["paths"]["/store/inventory"] = {"get": {"operationId": "getInventory", "responses": api_response({"type": "object", "additionalProperties": {"type": "integer"}})}}
         source, _ = self.catalog.sync("alice", self.source["id"], updated)
-        from core.live_api.catalog import Dataset
-        self.catalog.add_dataset("alice", source["id"], Dataset(name="store_inventory", operation_id="getInventory", pagination={"mode": "none"}))
+        self.assertIn("store_inventory", [item["name"] for item in source["datasets"]])
         service = LiveService(self.catalog)
         def fake_request(adapter, url, params, limiter):
             self.assertTrue(url.endswith("/store/inventory"))
