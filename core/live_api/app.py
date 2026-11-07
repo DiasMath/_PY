@@ -46,7 +46,7 @@ class ExecuteRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "live_sql_version": 2}
 
 
 @app.post("/v1/openapi/preview")

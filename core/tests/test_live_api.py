@@ -127,6 +127,17 @@ class LiveApiTests(unittest.TestCase):
         _, again = self.catalog.auto_map("alice", source["id"])
         self.assertEqual(again["added"], [])
 
+    def test_source_list_upgrades_parameter_metadata_from_saved_spec(self):
+        path = self.catalog._folder("alice") / f"{self.source['id']}.json"
+        stale = self.catalog.get("alice", self.source["id"])
+        stale["operations"][0]["parameters"][0] = {"name": "group", "in": "query", "required": False, "type": "string"}
+        path.write_text(__import__("json").dumps(stale), encoding="utf-8")
+        source = self.catalog.list("alice")[0]
+        parameter = next(op for op in source["operations"] if op["operation_id"] == "listItems")["parameters"][0]
+        self.assertIn("enum", parameter)
+        self.assertIn("default", parameter)
+        self.assertEqual(self.catalog.get("alice", self.source["id"])["operations"], source["operations"])
+
     def test_mapped_inventory_object_executes_as_one_row(self):
         updated = __import__("copy").deepcopy(SPEC)
         updated["paths"]["/store/inventory"] = {"get": {"operationId": "getInventory", "responses": api_response({"type": "object", "additionalProperties": {"type": "integer"}})}}

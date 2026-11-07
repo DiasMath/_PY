@@ -377,8 +377,12 @@ class Catalog:
             current = self.get(user, source_id)
             if current is None:
                 raise ValueError("Fonte não encontrada")
+            refreshed_operations = operations(current["spec"])
+            metadata_changed = current["operations"] != refreshed_operations
+            if metadata_changed:
+                current["operations"] = refreshed_operations
             selected, skipped = suggested_datasets(current["operations"], current["datasets"])
-            if selected:
+            if selected or metadata_changed:
                 current["datasets"].extend(item.model_dump() for item in selected)
                 path = self._folder(user) / f"{source_id}.json"
                 temp = path.with_suffix(".tmp")
