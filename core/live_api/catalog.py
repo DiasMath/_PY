@@ -191,7 +191,7 @@ def operations(spec: dict) -> list[dict]:
 
 
 def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> tuple[list[Dataset], list[dict]]:
-    """Suggest only GETs whose JSON response and paging are documented enough.
+    """Map GETs whose JSON response and paging are documented enough.
 
     No HTTP request is made here. Unsupported operations remain discoverable.
     """
@@ -207,14 +207,27 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
         schema = op.get("response_schema") or {}
         if schema.get("type") not in {"array", "object"}:
             reason = "Resposta JSON não documentada como objeto ou lista"
-        elif any(p.get("required") and p.get("in") in {"path", "query"} and p.get("type") not in {"string", "integer", "number", "boolean"} for p in op["parameters"]):
+        elif any(p.get("required") and p.get("in") in {"path", "query"} and
+                 p.get("type") not in {"string", "integer", "number", "boolean"} and
+                 not (p.get("in") == "query" and p.get("type") == "array" and p.get("items_type") == "string")
+                 for p in op["parameters"]):
             reason = "Parâmetro obrigatório precisa de configuração manual"
-        elif any(p.get("in") == "query" and re.search(r"(?:page|limit|size|offset|cursor|next)", p.get("name") or "", re.I) for p in op["parameters"]):
-            reason = "Paginação precisa de configuração manual"
         elif not op["path"].startswith("/") or any(part == ".." for part in op["path"].split("/")):
             reason = "Caminho GET inválido"
         properties = schema.get("properties") or {}
         arrays = [key for key, value in properties.items() if key.lower() in {"items", "data", "results", "records", "content"} and isinstance(value, dict) and value.get("type") == "array"]
+        paging_params = {p["name"].lower(): p for p in op["parameters"] if p.get("in") == "query" and p.get("name")}
+        page_key = next((key for key in ("page", "page_number", "page_num") if key in paging_params), None)
+        size_key = next((key for key in ("limit", "page_size", "per_page", "size") if key in paging_params), None)
+        pagination = Pagination(mode="none")
+        if page_key and size_key and (schema.get("type") == "array" or arrays):
+            page = paging_params[page_key]
+            size = paging_params[size_key]
+            pagination = Pagination(mode="page", page_param=page["name"], size_param=size["name"],
+                                    start_page=page.get("default") if isinstance(page.get("default"), int) else 1,
+                                    size=size.get("default") if isinstance(size.get("default"), int) and 1 <= size["default"] <= 1000 else 100)
+        elif any(re.search(r"(?:page|limit|size|offset|cursor|next)", key, re.I) for key in paging_params):
+            reason = reason or "Paginação precisa de configuração manual"
         if not reason and len(arrays) > 1:
             reason = "Várias listas na resposta; selecione o caminho dos registros"
         if reason:
@@ -235,7 +248,7 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
             name = f"{base}_{suffix}"
             suffix += 1
         names.add(name.lower())
-        selected.append(Dataset(name=name, operation_id=op["operation_id"], data_path=data_path, pagination=Pagination(mode="none")))
+        selected.append(Dataset(name=name, operation_id=op["operation_id"], data_path=data_path, pagination=pagination))
     return selected, skipped
 
 

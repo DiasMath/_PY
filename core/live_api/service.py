@@ -23,6 +23,23 @@ MAX_TOTAL_PAGES = int(os.getenv("LIVE_API_MAX_TOTAL_PAGES", "40"))
 MAX_RECORDS = int(os.getenv("LIVE_API_MAX_RECORDS", "50000"))
 MAX_RESULTS = int(os.getenv("LIVE_API_MAX_RESULTS", "10000"))
 MAX_SECONDS = int(os.getenv("LIVE_API_MAX_SECONDS", "90"))
+
+
+def execution_error(exc: Exception) -> str:
+    if isinstance(exc, ValueError):
+        return str(exc)
+    if isinstance(exc, duckdb.BinderException):
+        match = re.search(r'Referenced column "([^"\n]{1,128})" not found', str(exc))
+        if match:
+            name = match.group(1)
+            return (f'Coluna "{name}" não encontrada. Se {name} é um valor de texto, '
+                    f"use aspas simples: '{name}'. Nenhum resultado parcial foi retornado")
+        return "Erro SQL: " + str(exc).splitlines()[0]
+    if isinstance(exc, (duckdb.ParserException, duckdb.CatalogException)):
+        return "Erro SQL: " + str(exc).splitlines()[0]
+    return "Falha na extração ou execução SQL; nenhum resultado parcial foi retornado"
+
+
 SESSION_TTL = 1800
 ALLOWED_FUNCTIONS = {"COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "ABS", "ROUND", "LOWER", "UPPER", "TRIM", "CAST", "TRY_CAST", "DATE_TRUNC", "EXTRACT", "LENGTH", "SUBSTRING", "CONCAT", "IF", "CASE", "ROW_NUMBER"}
 
@@ -160,10 +177,12 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
     supplied = parameters.get(dataset["name"], {})
     path_values = supplied.get("path", {})
     query_values = supplied.get("query", {})
+    paging = dataset["pagination"]
+    automatic_paging = {paging["page_param"], paging["size_param"]} if paging["mode"] == "page" else set()
     for p in op["parameters"]:
         if p["required"] and p["in"] == "path" and p["name"] not in path_values:
             raise ValueError(f"Parâmetro de rota obrigatório: {p['name']}")
-        if p["required"] and p["in"] == "query" and p["name"] not in query_values:
+        if p["required"] and p["in"] == "query" and p["name"] not in query_values and p["name"] not in automatic_paging:
             raise ValueError(f"Parâmetro de query obrigatório: {p['name']}")
         if p["required"] and p["in"] == "header" and not (source["auth"].get("kind") == "api_key" and source["auth"].get("header_name", "X-API-Key").lower() == p["name"].lower()):
             raise ValueError(f"Header obrigatório sem configuração de backend: {p['name']}")
@@ -182,7 +201,6 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
                                _http_get=_safe_http_get)
     adapter._timeout = 10
     adapter._max_retries = min(adapter._max_retries, 3)
-    paging = dataset["pagination"]
     rows = []
     pages = 0
     total = None
@@ -329,7 +347,7 @@ class LiveService:
                 con.close()
         except Exception as exc:
             item["status"] = "cancelled" if item["cancel"].is_set() else "failed"
-            item["error"] = str(exc) if isinstance(exc, ValueError) else "Falha na extração ou execução SQL; nenhum resultado parcial foi retornado"
+            item["error"] = execution_error(exc)
 
     def get(self, user: str, execution_id: str) -> dict | None:
         with self.lock:

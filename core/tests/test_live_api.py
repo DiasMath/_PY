@@ -167,8 +167,7 @@ class LiveApiTests(unittest.TestCase):
             "responses": api_response({"type": "array", "items": {"type": "object", "properties": {"tags": {"type": "array"}}}}),
         }}
         source, _ = self.catalog.sync("alice", self.source["id"], updated)
-        from core.live_api.catalog import Dataset
-        source = self.catalog.add_dataset("alice", source["id"], Dataset(name="pet_find_by_tags", operation_id="findByTags", pagination={"mode": "none"}))
+        self.assertIn("pet_find_by_tags", [item["name"] for item in source["datasets"]])
         param = next(op for op in public_source(source)["operations"] if op["operation_id"] == "findByTags")["parameters"][0]
         self.assertEqual((param["type"], param["items_type"], param["description"]), ("array", "string", "Tags to filter by"))
         calls = []
@@ -186,6 +185,54 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed", result["error"])
         self.assertEqual(calls[0]["tags"], "dogs")
         self.assertEqual(result["result"]["rows"], [{"param_tags": "dogs"}])
+
+    def test_double_quoted_text_reports_actionable_sql_error(self):
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", return_value=response([{"group": "Dogs"}])):
+            eid = service.start("alice", self.source["id"], 'SELECT * FROM groups WHERE "group" = "Dogs"')
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn('Coluna "Dogs" não encontrada', result["error"])
+        self.assertIn("'Dogs'", result["error"])
+
+    def test_documented_page_pagination_is_mapped_automatically(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/paged"] = {"get": {"operationId": "paged", "parameters": [
+            {"name": "page", "in": "query", "schema": {"type": "integer", "default": 1}},
+            {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 25}},
+        ], "responses": api_response({"type": "array", "items": {"type": "object"}})}}
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        dataset = next(item for item in source["datasets"] if item["operation_id"] == "paged")
+        self.assertEqual(dataset["name"], "paged")
+        self.assertEqual(dataset["pagination"]["mode"], "page")
+        self.assertEqual(dataset["pagination"]["size"], 25)
+
+    def test_required_paging_parameters_are_sent_without_sql_where(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/paged"] = {"get": {"operationId": "paged", "parameters": [
+            {"name": "page", "in": "query", "required": True, "schema": {"type": "integer"}},
+            {"name": "limit", "in": "query", "required": True, "schema": {"type": "integer", "default": 2}},
+        ], "responses": api_response({"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}}}})}}
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(dict(params))
+            return response([{"id": 1}, {"id": 2}] if params["page"] == 1 else [{"id": 3}])
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", source["id"], "SELECT id FROM paged")
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["result"]["rows"], [{"id": 1}, {"id": 2}, {"id": 3}])
+        self.assertEqual(calls, [{"page": 1, "limit": 2}, {"page": 2, "limit": 2}])
 
     def test_ssrf_private_host_rejected(self):
         with self.assertRaises(ValueError):
