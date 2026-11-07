@@ -306,6 +306,62 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(result["result"]["rows"], [{"id": 1}, {"id": 2}, {"id": 3}])
         self.assertEqual(calls, [{"page": 1, "limit": 2}, {"page": 2, "limit": 2}])
 
+    def test_cursor_pagination_and_hash_path_parameter(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/clubs/{clubTag}/members"] = {"get": {
+            "operationId": "clubMembers",
+            "parameters": [
+                {"name": "clubTag", "in": "path", "required": True, "schema": {"type": "string"}},
+                {"name": "after", "in": "query", "schema": {"type": "string"}},
+                {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 2}},
+            ],
+            "responses": api_response({"type": "object", "properties": {
+                "items": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}}}},
+                "paging": {"type": "object", "properties": {"cursors": {"type": "object", "properties": {
+                    "after": {"type": "string"}
+                }}}},
+            }}),
+        }}
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        dataset = next(item for item in source["datasets"] if item["operation_id"] == "clubMembers")
+        self.assertEqual(dataset["pagination"]["mode"], "cursor")
+        self.assertEqual(dataset["data_path"], "items")
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append((url, dict(params)))
+            if "after" not in params:
+                return response({"items": [{"id": 1}, {"id": 2}], "paging": {"cursors": {"after": "next-page"}}})
+            return response({"items": [{"id": 3}], "paging": {"cursors": {}}})
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", source["id"],
+                                "SELECT id FROM clubs_by_club_tag_members WHERE clubTag = '#ABC'")
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["result"]["rows"], [{"id": 1}, {"id": 2}, {"id": 3}])
+        self.assertEqual(calls, [
+            ("https://example.com/clubs/%23ABC/members", {"limit": 2}),
+            ("https://example.com/clubs/%23ABC/members", {"limit": 2, "after": "next-page"}),
+        ])
+
+    def test_documented_array_accepts_items_envelope(self):
+        source = self.catalog.get("alice", self.source["id"])
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request",
+                   return_value=response({"items": [{"group": "Dogs"}]})):
+            eid = service.start("alice", source["id"], 'SELECT * FROM groups')
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["result"]["rows"], [{"group": "Dogs"}])
+
     def test_ssrf_private_host_rejected(self):
         with self.assertRaises(ValueError):
             public_https_url("https://127.0.0.1/private")

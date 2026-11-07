@@ -8,6 +8,7 @@ import re
 from threading import Event, Lock, Timer
 import time
 from uuid import uuid4
+from urllib.parse import quote
 
 import duckdb
 import pandas as pd
@@ -186,7 +187,8 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
     path_values = supplied.get("path", {})
     query_values = supplied.get("query", {})
     paging = dataset["pagination"]
-    automatic_paging = {paging["page_param"], paging["size_param"]} if paging["mode"] == "page" else set()
+    automatic_paging = ({paging["page_param"], paging["size_param"]} if paging["mode"] == "page"
+                        else {paging["size_param"]} if paging["mode"] == "cursor" else set())
     for p in op["parameters"]:
         if p["required"] and p["in"] == "path" and p["name"] not in path_values:
             raise ValueError(f"Parâmetro de rota obrigatório: {p['name']}")
@@ -197,9 +199,9 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
     if any((k, "path") not in declared for k in path_values) or any((k, "query") not in declared for k in query_values):
         raise ValueError("Parâmetro não documentado")
     for key, value in path_values.items():
-        if not isinstance(value, (str, int, float)) or not re.fullmatch(r"[A-Za-z0-9_.~-]+", str(value)):
+        if not isinstance(value, (str, int, float)) or not re.fullmatch(r"[A-Za-z0-9_.~#-]+", str(value)):
             raise ValueError(f"Valor de rota inválido: {key}")
-        path = path.replace("{" + key + "}", str(value))
+        path = path.replace("{" + key + "}", quote(str(value), safe=""))
     if "{" in path:
         raise ValueError("Rota possui parâmetros não preenchidos")
     auth = source["auth"]
@@ -212,6 +214,8 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
     rows = []
     pages = 0
     total = None
+    cursor = query_values.get(paging["cursor_param"]) if paging["mode"] == "cursor" else None
+    seen_cursors = {cursor} if cursor else set()
     while True:
         if cancelled.is_set() or time.monotonic() > deadline:
             raise ValueError("Extração cancelada ou tempo limite excedido; nenhum resultado parcial foi retornado")
@@ -225,9 +229,15 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         if paging["mode"] == "page":
             params[paging["page_param"]] = paging["start_page"] + pages
             params[paging["size_param"]] = paging["size"]
+        elif paging["mode"] == "cursor":
+            params[paging["size_param"]] = paging["size"]
+            if cursor:
+                params[paging["cursor_param"]] = cursor
         response = adapter._make_request(adapter.full_endpoint_url, params, adapter._main_rate_limiter)
         payload = response.json()
         page_data = at_path(payload, dataset.get("data_path"))
+        if not dataset.get("data_path") and isinstance(page_data, dict) and isinstance(page_data.get("items"), list) and (op.get("response_schema") or {}).get("type") == "array":
+            page_data = page_data["items"]
         if isinstance(page_data, dict):
             page_data = [page_data]
         if not isinstance(page_data, list) or any(not isinstance(item, dict) for item in page_data):
@@ -240,6 +250,17 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
             raise ValueError("Orçamento de registros atingido; nenhum resultado parcial foi retornado")
         if paging["mode"] == "none":
             break
+        if paging["mode"] == "cursor":
+            next_cursor = payload
+            for part in paging["cursor_path"].split("."):
+                next_cursor = next_cursor.get(part) if isinstance(next_cursor, dict) else None
+            if not next_cursor:
+                break
+            if not isinstance(next_cursor, str) or next_cursor in seen_cursors:
+                raise ValueError("Cursor de paginação inválido ou repetido; nenhum resultado parcial foi retornado")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+            continue
         if paging.get("total_path"):
             total = int(at_path(payload, paging["total_path"]))
             if len(rows) >= total:

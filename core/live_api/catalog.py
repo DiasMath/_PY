@@ -80,6 +80,8 @@ class Pagination(BaseModel):
     mode: str = "none"
     page_param: str = "page"
     size_param: str = "limit"
+    cursor_param: str = "after"
+    cursor_path: str = "paging.cursors.after"
     size: int = Field(default=100, ge=1, le=1000)
     start_page: int = 1
     total_path: str | None = None
@@ -87,8 +89,8 @@ class Pagination(BaseModel):
 
     @model_validator(mode="after")
     def valid(self):
-        if self.mode not in {"none", "page"}:
-            raise ValueError("Paginação suportada: none ou page")
+        if self.mode not in {"none", "page", "cursor"}:
+            raise ValueError("Paginação suportada: none, page ou cursor")
         return self
 
 
@@ -220,7 +222,16 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
         page_key = next((key for key in ("page", "page_number", "page_num") if key in paging_params), None)
         size_key = next((key for key in ("limit", "page_size", "per_page", "size") if key in paging_params), None)
         pagination = Pagination(mode="none")
-        if page_key and size_key and (schema.get("type") == "array" or arrays):
+        cursor_key = "after" if "after" in paging_params else None
+        paging_schema = properties.get("paging") or {}
+        cursors_schema = (paging_schema.get("properties") or {}).get("cursors") or {}
+        has_after_cursor = "after" in (cursors_schema.get("properties") or {})
+        if cursor_key and size_key and arrays and has_after_cursor:
+            size = paging_params[size_key]
+            pagination = Pagination(mode="cursor", cursor_param=paging_params[cursor_key]["name"],
+                                    cursor_path="paging.cursors.after", size_param=size["name"],
+                                    size=size.get("default") if isinstance(size.get("default"), int) and 1 <= size["default"] <= 1000 else 100)
+        elif page_key and size_key and (schema.get("type") == "array" or arrays):
             page = paging_params[page_key]
             size = paging_params[size_key]
             pagination = Pagination(mode="page", page_param=page["name"], size_param=size["name"],
