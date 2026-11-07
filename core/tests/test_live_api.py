@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import requests
 
-from core.live_api.catalog import Catalog, SourceInput, SourceUpdate, api_key_value, public_source, operations, parse_spec, public_https_url, suggested_datasets
+from core.live_api.catalog import Catalog, SourceInput, SourceUpdate, api_key_value, public_source, operations, parse_spec, public_https_url, suggested_datasets, fetch_spec
 from core.live_api.service import LiveService, bind_sql_parameters, extract, plan
 from core.adapters.api_adapter import APISourceAdapter
 from threading import Event
@@ -88,8 +88,10 @@ class LiveApiTests(unittest.TestCase):
     def test_sync_preserves_mapping_and_rejects_removed_operation(self):
         updated = __import__("copy").deepcopy(SPEC)
         updated["paths"]["/new"] = {"get": {"operationId": "newOperation", "responses": api_response({"type": "array", "items": {"type": "object"}})}}
-        source, diff = self.catalog.sync("alice", self.source["id"], updated)
+        with patch("core.live_api.catalog.public_https_url", return_value="https://example.com/openapi.json"):
+            source, diff = self.catalog.sync("alice", self.source["id"], updated, "https://example.com/openapi.json")
         self.assertEqual(diff["added"], ["newOperation"])
+        self.assertEqual(self.catalog.get("alice", self.source["id"])["spec_url"], "https://example.com/openapi.json")
         self.assertEqual(source["datasets"][:len(self.source["datasets"])], self.source["datasets"])
         self.assertIn("new", [item["name"] for item in source["datasets"]])
         del updated["paths"]["/items"]
@@ -200,6 +202,50 @@ class LiveApiTests(unittest.TestCase):
         for statement in ["DELETE FROM items", "SELECT * FROM read_csv('/etc/passwd')", "SELECT * FROM unknown", "ATTACH '/tmp/x'", "SELECT * FROM items; DROP TABLE items"]:
             with self.subTest(statement=statement), self.assertRaises(ValueError):
                 plan(statement, self.source)
+
+    def test_common_sql_operators_are_not_rejected_as_functions(self):
+        examples = [
+            "SELECT * FROM items WHERE id = 4 AND group = 'a'",
+            "SELECT * FROM items WHERE id = 4 OR group = 'a'",
+            "SELECT group, COUNT(*) FROM items WHERE NOT (id = 0) GROUP BY group HAVING COUNT(*) > 1 ORDER BY group",
+            "SELECT * FROM items WHERE group IN ('a', 'b') AND id IS NOT NULL ORDER BY id DESC",
+        ]
+        for sql in examples:
+            with self.subTest(sql=sql):
+                self.assertEqual([item["name"] for item in plan(sql, self.source)], ["items"])
+
+    def test_pet_status_and_nested_category_filter(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/pet/findByStatus"] = {"get": {
+            "operationId": "findPetsByStatus",
+            "parameters": [{"name": "status", "in": "query", "required": True, "schema": {"type": "string", "default": "available", "enum": ["available", "pending", "sold"]}}],
+            "responses": api_response({"type": "array", "items": {"type": "object", "properties": {"category": {"type": "object", "properties": {"id": {"type": "integer"}}}, "status": {"type": "string"}}}}),
+        }}
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        dataset = next(item for item in source["datasets"] if item["operation_id"] == "findPetsByStatus")
+        sql = f"SELECT category_id FROM {dataset['name']} WHERE status = 'available' AND category_id = 4"
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(params)
+            return response([{"status": "available", "category": {"id": 4}}, {"status": "available", "category": {"id": 5}}])
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", source["id"], sql)
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(calls[0]["status"], "available")
+        self.assertEqual(result["result"]["rows"], [{"category_id": 4}])
+
+    def test_spec_url_http_error_explains_wrong_documentation_url(self):
+        missing = requests.Response()
+        missing.status_code = 404
+        with patch("core.live_api.catalog.public_https_url"), patch("core.live_api.catalog.requests.get", return_value=missing):
+            with self.assertRaisesRegex(ValueError, "HTTP 404.*OpenAPI"):
+                fetch_spec("https://example.com/api/v3")
 
     def test_path_pagination_and_complete_failure(self):
         calls = []

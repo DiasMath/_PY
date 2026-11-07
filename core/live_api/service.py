@@ -41,7 +41,7 @@ def plan(sql: str, source: dict) -> list[dict]:
     for node in tree.walk():
         if isinstance(node, (exp.Command, exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Copy, exp.Attach, exp.Set, exp.Pragma)):
             raise ValueError("Comando SQL não permitido")
-        if isinstance(node, exp.Func):
+        if isinstance(node, exp.Func) and not isinstance(node, (exp.And, exp.Or, exp.Not)):
             name = node.sql_name().upper()
             if name not in ALLOWED_FUNCTIONS:
                 raise ValueError(f"Função SQL não permitida: {name}")

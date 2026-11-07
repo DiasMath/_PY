@@ -65,7 +65,8 @@ def fetch_spec(url: str) -> dict:
     response = requests.get(url, timeout=10, allow_redirects=False, stream=True)
     if response.is_redirect:
         raise ValueError("Redirecionamento da documentação não é permitido")
-    response.raise_for_status()
+    if not response.ok:
+        raise ValueError(f"A URL da documentação retornou HTTP {response.status_code}. Informe o arquivo OpenAPI JSON/YAML, não apenas a URL base da API")
     parts, size = [], 0
     for part in response.iter_content(65536):
         size += len(part)
@@ -109,6 +110,7 @@ class SourceInput(BaseModel):
     tenant_id: str = Field(default="default", pattern=r"^[A-Za-z_0-9-]{1,64}$")
     base_url: str
     spec: dict
+    spec_url: str | None = None
     auth: dict = Field(default_factory=lambda: {"kind": "none"})
     datasets: list[Dataset]
 
@@ -138,6 +140,7 @@ def public_source(source: dict) -> dict:
     auth = source.get("auth", {"kind": "none"})
     result = {key: source[key] for key in ("id", "name", "tenant_id", "base_url", "datasets")}
     result["operations"] = operations(source["spec"])
+    result["spec_url"] = source.get("spec_url")
     return result | {
         "auth": {key: auth[key] for key in ("kind", "key_env", "header_name", "key_prefix", "username_env", "password_env") if key in auth} | {"has_key": bool(auth.get("key_ciphertext"))}
     }
@@ -260,6 +263,8 @@ class Catalog:
 
     def create(self, user: str, source: SourceInput) -> dict:
         public_https_url(source.base_url)
+        if source.spec_url:
+            public_https_url(source.spec_url)
         if len(json.dumps(source.spec).encode("utf-8")) > 2_000_000:
             raise ValueError("Especificação excede 2 MB")
         if urlparse(source.base_url).query or urlparse(source.base_url).fragment:
@@ -381,7 +386,7 @@ class Catalog:
                 temp.replace(path)
             return current, {"added": [item.name for item in selected], "skipped": skipped}
 
-    def sync(self, user: str, source_id: str, spec: dict) -> tuple[dict, dict]:
+    def sync(self, user: str, source_id: str, spec: dict, spec_url: str | None = None) -> tuple[dict, dict]:
         current = self.get(user, source_id)
         if current is None:
             raise ValueError("Fonte não encontrada")
@@ -396,6 +401,9 @@ class Catalog:
             if op["method"] != "GET" or not op["path"].startswith("/") or any(segment == ".." for segment in op["path"].split("/")):
                 raise ValueError("Sincronização alteraria uma operação GET mapeada")
         current["spec"] = spec
+        if spec_url:
+            public_https_url(spec_url)
+            current["spec_url"] = spec_url
         current["operations"] = new_ops
         automatic, _ = suggested_datasets(new_ops, current["datasets"])
         current["datasets"].extend(item.model_dump() for item in automatic)

@@ -130,7 +130,7 @@ def sync_source(source_id: str, body: PreviewRequest, user: str = Depends(user_h
         raise HTTPException(400, "Forneça texto ou URL da especificação")
     try:
         spec = parse_spec(body.spec_text) if body.spec_text else fetch_spec(body.spec_url or "")
-        source, diff = service.catalog.sync(user, source_id, spec)
+        source, diff = service.catalog.sync(user, source_id, spec, body.spec_url)
         service.close_session(user, source_id)
         return {"source": public_source(source), "diff": diff}
     except ValueError as exc:
