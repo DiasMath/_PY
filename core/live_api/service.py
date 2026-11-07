@@ -108,7 +108,8 @@ def bind_sql_parameters(sql: str, source: dict, datasets: list[dict], supplied: 
                     continue
                 op = operations_by_id[dataset["operation_id"]]
                 for param in op["parameters"]:
-                    if param["in"] in {"path", "query"} and param["name"].lower() == left.name.lower():
+                    sql_name = f"param_{param['name']}" if param.get("type") == "array" else param["name"]
+                    if param["in"] in {"path", "query"} and sql_name.lower() == left.name.lower():
                         candidates.append((dataset, param))
             if len(candidates) != 1:
                 continue
@@ -230,8 +231,10 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         props = schema.get("items", schema).get("properties", {})
         frame = pd.DataFrame(columns=list(props) or ["_empty"])
     for name, value in {**path_values, **query_values}.items():
-        if name not in frame.columns:
-            frame[name] = value
+        parameter = next((item for item in op["parameters"] if item["name"] == name and item["in"] in {"path", "query"}), None)
+        column_name = f"param_{name}" if parameter and parameter.get("type") == "array" else name
+        if column_name not in frame.columns:
+            frame[column_name] = value
     return frame, {"dataset": dataset["name"], "operation_id": op["operation_id"], "pages": pages, "records": len(rows), "complete": True, "reported_total": total}
 
 

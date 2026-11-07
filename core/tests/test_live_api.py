@@ -144,6 +144,35 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed", result["error"])
         self.assertEqual(result["result"]["rows"], [{"available": 7, "pending": 2}])
 
+    def test_array_query_parameter_uses_virtual_sql_column(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/pet/findByTags"] = {"get": {
+            "operationId": "findByTags",
+            "parameters": [{"name": "tags", "in": "query", "required": True,
+                            "description": "Tags to filter by", "schema": {"type": "array", "items": {"type": "string"}}}],
+            "responses": api_response({"type": "array", "items": {"type": "object", "properties": {"tags": {"type": "array"}}}}),
+        }}
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        from core.live_api.catalog import Dataset
+        source = self.catalog.add_dataset("alice", source["id"], Dataset(name="pet_find_by_tags", operation_id="findByTags", pagination={"mode": "none"}))
+        param = next(op for op in public_source(source)["operations"] if op["operation_id"] == "findByTags")["parameters"][0]
+        self.assertEqual((param["type"], param["items_type"], param["description"]), ("array", "string", "Tags to filter by"))
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(params)
+            return response([{"tags": [{"name": "dogs"}]}])
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", source["id"], "SELECT param_tags FROM pet_find_by_tags WHERE param_tags = 'dogs'")
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(calls[0]["tags"], "dogs")
+        self.assertEqual(result["result"]["rows"], [{"param_tags": "dogs"}])
+
     def test_ssrf_private_host_rejected(self):
         with self.assertRaises(ValueError):
             public_https_url("https://127.0.0.1/private")

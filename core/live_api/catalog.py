@@ -136,7 +136,9 @@ def api_key_value(auth: dict) -> str | None:
 
 def public_source(source: dict) -> dict:
     auth = source.get("auth", {"kind": "none"})
-    return {key: source[key] for key in ("id", "name", "tenant_id", "base_url", "operations", "datasets")} | {
+    result = {key: source[key] for key in ("id", "name", "tenant_id", "base_url", "datasets")}
+    result["operations"] = operations(source["spec"])
+    return result | {
         "auth": {key: auth[key] for key in ("kind", "key_env", "header_name", "key_prefix", "username_env", "password_env") if key in auth} | {"has_key": bool(auth.get("key_ciphertext"))}
     }
 
@@ -156,12 +158,29 @@ def operations(spec: dict) -> list[dict]:
             responses = op.get("responses", {})
             success = next((v for k, v in responses.items() if str(k).startswith("2")), {})
             schema = success.get("content", {}).get("application/json", {}).get("schema", {}) if "openapi" in spec else success.get("schema", {})
+            parameter_details = []
+            for p in params:
+                if not isinstance(p, dict):
+                    continue
+                parameter_schema = p.get("schema") or {}
+                if not isinstance(parameter_schema, dict):
+                    parameter_schema = {}
+                parameter_details.append({
+                    "name": p.get("name"), "in": p.get("in"), "required": p.get("required", False),
+                    "type": p.get("type") or parameter_schema.get("type"),
+                    "items_type": (parameter_schema.get("items") or {}).get("type") if isinstance(parameter_schema.get("items"), dict) else None,
+                    "description": str(p.get("description") or "")[:500],
+                    "enum": (parameter_schema.get("enum") or p.get("enum") or [])[:50],
+                    "example": p.get("example", parameter_schema.get("example")),
+                    "default": parameter_schema.get("default", p.get("default")),
+                    "style": p.get("style"), "explode": p.get("explode"),
+                })
             result.append({
                 "operation_id": op.get("operationId") or f"{method.lower()}_{hashlib.sha256(path.encode()).hexdigest()[:12]}",
                 "method": method.upper(), "path": path,
                 "summary": op.get("summary") or op.get("description") or "",
                 "tags": op.get("tags") or [path.strip("/").split("/")[0] or "root"],
-                "parameters": [{"name": p.get("name"), "in": p.get("in"), "required": p.get("required", False), "type": p.get("type") or p.get("schema", {}).get("type")} for p in params if isinstance(p, dict)],
+                "parameters": parameter_details,
                 "security": op.get("security", resolved.get("security", [])),
                 "response_schema": schema,
             })
