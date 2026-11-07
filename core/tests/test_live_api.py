@@ -146,7 +146,7 @@ class LiveApiTests(unittest.TestCase):
         service = LiveService(self.catalog)
         def fake_request(adapter, url, params, limiter):
             self.assertTrue(url.endswith("/store/inventory"))
-            return response({"available": 7, "pending": 2})
+            return response({"available": 7, "pending": 2, "placed": 3})
         with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
             eid = service.start("alice", source["id"], "SELECT available, pending FROM store_inventory")
             for _ in range(100):
@@ -156,6 +156,7 @@ class LiveApiTests(unittest.TestCase):
                 time.sleep(.05)
         self.assertEqual(result["status"], "completed", result["error"])
         self.assertEqual(result["result"]["rows"], [{"available": 7, "pending": 2}])
+        self.assertIn("placed", [column["name"] for column in result["result"]["dataset_columns"]["store_inventory"]])
 
     def test_array_query_parameter_uses_virtual_sql_column(self):
         updated = __import__("copy").deepcopy(SPEC)

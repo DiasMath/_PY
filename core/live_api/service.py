@@ -295,6 +295,10 @@ class LiveService:
                 if sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) > 100_000_000:
                     raise ValueError("Execução excede o orçamento total de memória; nenhum resultado parcial foi retornado")
             api_ms = round((time.monotonic() - started) * 1000)
+            dataset_columns = {
+                dataset["name"]: [{"name": str(name), "type": str(dtype)} for name, dtype in zip(frames[dataset["name"]].columns, frames[dataset["name"]].dtypes)]
+                for dataset in datasets
+            }
             if item["cancel"].is_set():
                 raise ValueError("Execução cancelada")
             con = duckdb.connect(":memory:", config={"enable_external_access": "false", "memory_limit": "256MB", "threads": "2"})
@@ -315,7 +319,7 @@ class LiveService:
                 sql_ms = round((time.monotonic() - started) * 1000) - api_ms
                 result_df = pd.DataFrame(tuples, columns=columns)
                 rows = json.loads(result_df.to_json(orient="records", date_format="iso", default_handler=str))
-                item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select", "api_ms": api_ms, "sql_ms": sql_ms, "collection": collection, "complete": True}
+                item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select", "api_ms": api_ms, "sql_ms": sql_ms, "collection": collection, "dataset_columns": dataset_columns, "complete": True}
                 item["status"] = "completed"
                 if reuse and sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) < 100_000_000:
                     with self.lock:
