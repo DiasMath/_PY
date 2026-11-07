@@ -83,7 +83,7 @@ class LiveApiTests(unittest.TestCase):
             self.assertEqual(public_source(updated)["auth"], {"kind": "api_key", "header_name": "X-New", "has_key": True})
             self.assertNotIn("key_ciphertext", str(public_source(updated)))
             self.assertEqual(self.catalog.get("alice", created["id"])["datasets"][0]["name"], "renamed_items")
-            self.assertEqual(self.catalog.list("alice")[-1]["name"], "Edited API")
+            self.assertEqual(next(item for item in self.catalog.list("alice") if item["id"] == created["id"])["name"], "Edited API")
 
     def test_sync_preserves_mapping_and_rejects_removed_operation(self):
         updated = __import__("copy").deepcopy(SPEC)
