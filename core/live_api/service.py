@@ -15,6 +15,7 @@ import requests
 from sqlglot import exp, parse
 
 from core.adapters.api_adapter import APISourceAdapter
+from core.errors.exceptions import ConfigurationError, DataExtractionError
 from core.live_api.catalog import Catalog, public_https_url, api_key_value
 
 
@@ -28,6 +29,13 @@ MAX_SECONDS = int(os.getenv("LIVE_API_MAX_SECONDS", "90"))
 def execution_error(exc: Exception) -> str:
     if isinstance(exc, ValueError):
         return str(exc)
+    if isinstance(exc, ConfigurationError) and "API Key" in str(exc):
+        return "API Key não configurada no backend. Confira a conexão e a variável de ambiente informada."
+    if isinstance(exc, DataExtractionError) and isinstance(exc.__cause__, requests.HTTPError):
+        response = exc.__cause__.response
+        if response is not None and response.status_code in {401, 403}:
+            return (f"A API recusou a autenticação (HTTP {response.status_code}). "
+                    "Confira a chave, o nome do header e o prefixo configurados.")
     if isinstance(exc, duckdb.BinderException):
         match = re.search(r'Referenced column "([^"\n]{1,128})" not found', str(exc))
         if match:

@@ -85,6 +85,78 @@ class LiveApiTests(unittest.TestCase):
             self.assertEqual(self.catalog.get("alice", created["id"])["datasets"][0]["name"], "renamed_items")
             self.assertEqual(next(item for item in self.catalog.list("alice") if item["id"] == created["id"])["name"], "Edited API")
 
+    def test_saved_api_key_reaches_sql_request_header_without_leaking(self):
+        secret = "test-secret-long-enough-for-live-api-credentials"
+        key = "integration-fixture-key"
+        with patch.dict("os.environ", {"LIVE_API_INTERNAL_KEY": secret}):
+            with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+                source = self.catalog.create("alice", self.input.model_copy(update={"auth": {
+                    "kind": "api_key", "key_value": key, "header_name": "Authorization", "key_prefix": "Bearer "
+                }}))
+            self.assertNotIn(key, str(public_source(source)))
+            self.assertNotIn(key, (self.catalog._folder("alice") / f"{source['id']}.json").read_text())
+            calls = []
+            def fake_http_get(url, **kwargs):
+                calls.append((url, kwargs["headers"], kwargs["params"]))
+                return response([{"group": "Dogs"}])
+            service = LiveService(self.catalog)
+            with patch("core.live_api.service._safe_http_get", side_effect=fake_http_get):
+                eid = service.start("alice", source["id"], 'SELECT * FROM groups WHERE "group" = \'Dogs\'')
+                for _ in range(100):
+                    result = service.get("alice", eid)
+                    if result["status"] not in {"queued", "running"}:
+                        break
+                    time.sleep(.05)
+            self.assertEqual(result["status"], "completed", result["error"])
+            self.assertEqual(result["result"]["rows"], [{"group": "Dogs"}])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1]["Authorization"], f"Bearer {key}")
+            self.assertNotIn(key, str(result))
+
+    def test_environment_api_key_reaches_sql_request_header(self):
+        key = "environment-fixture-key"
+        with patch.dict("os.environ", {"LIVE_TEST_API_KEY": key}):
+            with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+                source = self.catalog.create("alice", self.input.model_copy(update={"auth": {
+                    "kind": "api_key", "key_env": "LIVE_TEST_API_KEY", "header_name": "X-Test-Key"
+                }}))
+            calls = []
+            def fake_http_get(url, **kwargs):
+                calls.append(kwargs["headers"])
+                return response([{"group": "Dogs"}])
+            service = LiveService(self.catalog)
+            with patch("core.live_api.service._safe_http_get", side_effect=fake_http_get):
+                eid = service.start("alice", source["id"], "SELECT * FROM groups")
+                for _ in range(100):
+                    result = service.get("alice", eid)
+                    if result["status"] not in {"queued", "running"}:
+                        break
+                    time.sleep(.05)
+            self.assertEqual(result["status"], "completed", result["error"])
+            self.assertEqual(calls[0]["X-Test-Key"], key)
+
+    def test_rejected_api_key_has_actionable_error_without_exposing_key(self):
+        key = "rejected-fixture-key"
+        with patch.dict("os.environ", {"LIVE_API_INTERNAL_KEY": "test-secret-long-enough-for-live-api-credentials", "API_BACKOFF_BASE": "0"}):
+            with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+                source = self.catalog.create("alice", self.input.model_copy(update={"auth": {
+                    "kind": "api_key", "key_value": key, "header_name": "X-Test-Key"
+                }}))
+            denied = response({"error": "denied"})
+            denied.status_code = 401
+            service = LiveService(self.catalog)
+            with patch("core.live_api.service._safe_http_get", return_value=denied):
+                eid = service.start("alice", source["id"], "SELECT * FROM groups")
+                for _ in range(100):
+                    result = service.get("alice", eid)
+                    if result["status"] not in {"queued", "running"}:
+                        break
+                    time.sleep(.05)
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("HTTP 401", result["error"])
+            self.assertIn("header", result["error"])
+            self.assertNotIn(key, result["error"])
+
     def test_sync_preserves_mapping_and_rejects_removed_operation(self):
         updated = __import__("copy").deepcopy(SPEC)
         updated["paths"]["/new"] = {"get": {"operationId": "newOperation", "responses": api_response({"type": "array", "items": {"type": "object"}})}}
