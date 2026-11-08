@@ -17,6 +17,7 @@ import requests
 import yaml
 from pydantic import BaseModel, Field, model_validator
 from cryptography.fernet import Fernet
+from core.live_api.children import child_tables
 
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
@@ -142,6 +143,7 @@ def public_source(source: dict) -> dict:
     auth = source.get("auth", {"kind": "none"})
     result = {key: source[key] for key in ("id", "name", "tenant_id", "base_url", "datasets")}
     result["operations"] = operations(source["spec"])
+    result["child_tables"] = child_tables(source | {"operations": result["operations"]})
     result["spec_url"] = source.get("spec_url")
     return result | {
         "auth": {key: auth[key] for key in ("kind", "key_env", "header_name", "key_prefix", "username_env", "password_env") if key in auth} | {"has_key": bool(auth.get("key_ciphertext"))}

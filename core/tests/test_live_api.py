@@ -352,7 +352,7 @@ class LiveApiTests(unittest.TestCase):
         source = self.catalog.get("alice", self.source["id"])
         service = LiveService(self.catalog)
         with patch("core.adapters.api_adapter.APISourceAdapter._make_request",
-                   return_value=response({"items": [{"group": "Dogs"}]})):
+                   return_value=response({"items": [{"group": "Dogs", "newField": "observed"}]})):
             eid = service.start("alice", source["id"], 'SELECT * FROM groups')
             for _ in range(100):
                 result = service.get("alice", eid)
@@ -360,7 +360,70 @@ class LiveApiTests(unittest.TestCase):
                     break
                 time.sleep(.05)
         self.assertEqual(result["status"], "completed", result["error"])
-        self.assertEqual(result["result"]["rows"], [{"group": "Dogs"}])
+        self.assertEqual(result["result"]["rows"], [{"group": "Dogs", "newField": "observed"}])
+        self.assertIn("newField", result["result"]["schema_warnings"][0])
+
+    def test_nested_object_array_is_a_queryable_child_table_without_extra_gets(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["paths"]["/groups"]["get"]["responses"] = api_response({"type": "array", "items": {
+            "type": "object", "properties": {
+                "id": {"type": "integer"}, "name": {"type": "string"},
+                "gadgets": {"type": "array", "items": {"type": "object", "properties": {
+                    "id": {"type": "integer"}, "name": {"type": "string"}
+                }}},
+            }
+        }})
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        children = public_source(source)["child_tables"]
+        self.assertEqual([child["name"] for child in children], ["groups_gadgets"])
+        self.assertEqual([item["name"] for item in plan("SELECT name FROM groups_gadgets", source)], ["groups"])
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(url)
+            return response([
+                {"id": 1, "name": "A", "gadgets": [{"id": 10, "name": "Fast"}, {"id": 11, "name": "Slow"}]},
+                {"id": 2, "name": "B", "gadgets": [{"id": 12, "name": "Wide"}]},
+            ])
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", source["id"],
+                                "SELECT b.name AS brawler, g.name AS gadget FROM groups b JOIN groups_gadgets g ON b.id = g.parent_id ORDER BY g.id")
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["result"]["rows"], [
+            {"brawler": "A", "gadget": "Fast"},
+            {"brawler": "A", "gadget": "Slow"},
+            {"brawler": "B", "gadget": "Wide"},
+        ])
+        self.assertEqual(calls, ["https://example.com/groups"])
+        preview = service.preview("alice", source["id"], "SELECT * FROM groups_gadgets")
+        self.assertEqual(preview["child_tables"], ["groups_gadgets"])
+        self.assertEqual(preview["endpoints"][0]["path"], "/groups")
+
+    def test_simple_limit_reduces_page_size_and_complex_limit_does_not(self):
+        service = LiveService(self.catalog)
+        self.assertEqual(service.preview("alice", self.source["id"], "SELECT id FROM items LIMIT 1")["limit_pushdown"], 1)
+        self.assertIsNone(service.preview("alice", self.source["id"], "SELECT id FROM items WHERE id = 1 LIMIT 1")["limit_pushdown"])
+        self.assertIsNone(service.preview("alice", self.source["id"], "SELECT id FROM items ORDER BY id LIMIT 1")["limit_pushdown"])
+        self.assertIsNone(service.preview("alice", self.source["id"], "SELECT id FROM items LIMIT 1", reuse=True)["limit_pushdown"])
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(dict(params))
+            return response({"items": [{"id": 1, "group": "Dogs"}]})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", self.source["id"], "SELECT id FROM items LIMIT 1")
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["result"]["rows"], [{"id": 1}])
+        self.assertEqual(calls, [{"page": 1, "limit": 1}])
 
     def test_ssrf_private_host_rejected(self):
         with self.assertRaises(ValueError):
@@ -416,6 +479,9 @@ class LiveApiTests(unittest.TestCase):
             calls.append(params)
             return response([{"status": "available", "category": {"id": 4}}, {"status": "available", "category": {"id": 5}}])
         service = LiveService(self.catalog)
+        preview = service.preview("alice", source["id"], sql)
+        self.assertEqual(preview["endpoints"][0]["http_parameters"], ["status"])
+        self.assertEqual(preview["endpoints"][0]["missing_required"], [])
         with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
             eid = service.start("alice", source["id"], sql)
             for _ in range(100):

@@ -148,6 +148,14 @@ def execute(source_id: str, body: ExecuteRequest, user: str = Depends(user_heade
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.post("/v1/sources/{source_id}/preview")
+def preview_execution(source_id: str, body: ExecuteRequest, user: str = Depends(user_header)):
+    try:
+        return service.preview(user, source_id, body.sql, body.reuse, body.parameters)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.delete("/v1/sources/{source_id}/session")
 def close_session(source_id: str, user: str = Depends(user_header)):
     service.close_session(user, source_id)

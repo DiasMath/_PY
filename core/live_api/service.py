@@ -18,6 +18,7 @@ from sqlglot import exp, parse
 from core.adapters.api_adapter import APISourceAdapter
 from core.errors.exceptions import ConfigurationError, DataExtractionError
 from core.live_api.catalog import Catalog, public_https_url, api_key_value
+from core.live_api.children import child_frame, child_tables, declared_columns
 
 
 MAX_PAGES = int(os.getenv("LIVE_API_MAX_PAGES", "20"))
@@ -73,6 +74,8 @@ def plan(sql: str, source: dict) -> list[dict]:
                 raise ValueError(f"Função SQL não permitida: {name}")
     ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
     available = {d["name"].lower(): d for d in source["datasets"]}
+    parents = {d["name"]: d for d in source["datasets"]}
+    available.update({child["name"].lower(): parents[child["parent_dataset"]] for child in child_tables(source)})
     datasets = []
     seen = set()
     for table in tree.find_all(exp.Table):
@@ -83,12 +86,32 @@ def plan(sql: str, source: dict) -> list[dict]:
             continue
         if name not in available:
             raise ValueError(f"Dataset não cadastrado: {table.name}")
-        if name not in seen:
-            datasets.append(available[name])
-            seen.add(name)
+        parent = available[name]
+        if parent["name"].lower() not in seen:
+            datasets.append(parent)
+            seen.add(parent["name"].lower())
     if not datasets:
         raise ValueError("A consulta precisa referenciar um dataset")
     return datasets
+
+
+def safe_row_limit(sql: str, datasets: list[dict], requested_children: list[dict]) -> int | None:
+    """Only an unfiltered, unordered, single-table SELECT can stop collection early."""
+    tree = parse(sql, read="duckdb")[0]
+    if not isinstance(tree, exp.Select) or len(datasets) != 1 or requested_children:
+        return None
+    if any(tree.args.get(key) for key in ("where", "joins", "group", "having", "order", "distinct", "offset", "qualify", "with_")):
+        return None
+    if not isinstance((tree.args.get("from_") or exp.From()).this, exp.Table):
+        return None
+    if any(isinstance(node, (exp.AggFunc, exp.Window, exp.Select)) for node in tree.walk() if node is not tree):
+        return None
+    limit = tree.args.get("limit")
+    literal = limit.expression if limit else None
+    if not isinstance(literal, exp.Literal) or not literal.this.isdigit():
+        return None
+    value = int(literal.this)
+    return value if 0 < value <= MAX_RESULTS else None
 
 
 def bind_sql_parameters(sql: str, source: dict, datasets: list[dict], supplied: dict) -> dict:
@@ -100,6 +123,7 @@ def bind_sql_parameters(sql: str, source: dict, datasets: list[dict], supplied: 
     tree = parse(sql, read="duckdb")[0]
     bound = deepcopy(supplied)
     by_name = {dataset["name"].lower(): dataset for dataset in datasets}
+    child_parents = {child["name"].lower(): child["parent_dataset"].lower() for child in child_tables(source)}
     operations_by_id = {op["operation_id"]: op for op in source["operations"]}
 
     def equalities(node):
@@ -118,7 +142,8 @@ def bind_sql_parameters(sql: str, source: dict, datasets: list[dict], supplied: 
         if from_clause is not None and isinstance(from_clause.this, exp.Table):
             tables.append(from_clause.this)
         tables.extend(join.this for join in select.args.get("joins", []) if isinstance(join.this, exp.Table))
-        aliases = {table.alias_or_name.lower(): table.name.lower() for table in tables if table.name.lower() in by_name}
+        aliases = {table.alias_or_name.lower(): child_parents.get(table.name.lower(), table.name.lower())
+                   for table in tables if child_parents.get(table.name.lower(), table.name.lower()) in by_name}
         scope_names = set(aliases.values())
         for equality in equalities(where.this):
             left, right = equality.left, equality.right
@@ -179,7 +204,7 @@ def _safe_http_get(url: str, **kwargs):
     return response
 
 
-def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None, budget: dict | None = None) -> tuple[pd.DataFrame, dict]:
+def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None, budget: dict | None = None, row_limit: int | None = None) -> tuple[pd.DataFrame, dict]:
     op = next(o for o in source["operations"] if o["operation_id"] == dataset["operation_id"])
     path = op["path"]
     declared = {(p["name"], p["in"]): p for p in op["parameters"]}
@@ -214,6 +239,8 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
     rows = []
     pages = 0
     total = None
+    limited = False
+    effective_size = min(paging["size"], row_limit) if row_limit and paging["mode"] in {"page", "cursor"} else paging["size"]
     cursor = query_values.get(paging["cursor_param"]) if paging["mode"] == "cursor" else None
     seen_cursors = {cursor} if cursor else set()
     while True:
@@ -228,9 +255,9 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         params = dict(query_values)
         if paging["mode"] == "page":
             params[paging["page_param"]] = paging["start_page"] + pages
-            params[paging["size_param"]] = paging["size"]
+            params[paging["size_param"]] = effective_size
         elif paging["mode"] == "cursor":
-            params[paging["size_param"]] = paging["size"]
+            params[paging["size_param"]] = effective_size
             if cursor:
                 params[paging["cursor_param"]] = cursor
         response = adapter._make_request(adapter.full_endpoint_url, params, adapter._main_rate_limiter)
@@ -244,10 +271,15 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
             raise ValueError("Resposta não é lista de objetos nem objeto JSON")
         pages += 1
         rows.extend(page_data)
+        if row_limit and len(rows) >= row_limit:
+            rows = rows[:row_limit]
+            limited = True
         if progress:
             progress({"dataset": dataset["name"], "pages": pages, "records": len(rows)})
         if len(rows) > MAX_RECORDS:
             raise ValueError("Orçamento de registros atingido; nenhum resultado parcial foi retornado")
+        if limited:
+            break
         if paging["mode"] == "none":
             break
         if paging["mode"] == "cursor":
@@ -282,7 +314,7 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         column_name = f"param_{name}" if parameter and parameter.get("type") == "array" else name
         if column_name not in frame.columns:
             frame[column_name] = value
-    return frame, {"dataset": dataset["name"], "operation_id": op["operation_id"], "pages": pages, "records": len(rows), "complete": True, "reported_total": total}
+    return frame, {"dataset": dataset["name"], "operation_id": op["operation_id"], "pages": pages, "records": len(rows), "complete": True, "reported_total": total, "limited_by_sql": limited}
 
 
 class LiveService:
@@ -293,14 +325,44 @@ class LiveService:
         self.sessions: dict[tuple[str, str], dict] = {}
         self.lock = Lock()
 
+    def preview(self, user: str, source_id: str, sql: str, reuse: bool = False, parameters: dict | None = None) -> dict:
+        source = self.catalog.get(user, source_id)
+        if not source:
+            raise ValueError("Fonte não encontrada")
+        datasets = plan(sql, source)
+        bound = bind_sql_parameters(sql, source, datasets, parameters or {})
+        operations = {op["operation_id"]: op for op in source["operations"]}
+        referenced = {table.name.lower() for table in parse(sql, read="duckdb")[0].find_all(exp.Table)}
+        children = child_tables(source)
+        requested_children = [child for child in children if child["name"].lower() in referenced]
+        endpoint_plans = []
+        for dataset in datasets:
+            op = operations[dataset["operation_id"]]
+            paging = dataset["pagination"]["mode"]
+            supplied = bound.get(dataset["name"], {})
+            endpoint_plans.append({
+                "dataset": dataset["name"], "path": op["path"], "pagination": paging,
+                "max_pages": 1 if paging == "none" else MAX_PAGES,
+                "http_parameters": sorted([*supplied.get("path", {}), *supplied.get("query", {})]),
+                "missing_required": [p["name"] for p in op["parameters"] if p["required"] and p["in"] in {"path", "query"}
+                                     and p["name"] not in supplied.get(p["in"], {})
+                                     and not (paging == "page" and p["name"] in {dataset["pagination"]["page_param"], dataset["pagination"]["size_param"]})
+                                     and not (paging == "cursor" and p["name"] == dataset["pagination"]["size_param"])],
+            })
+        return {"endpoints": endpoint_plans, "child_tables": [child["name"] for child in requested_children],
+                "max_pages": min(sum(item["max_pages"] for item in endpoint_plans), MAX_TOTAL_PAGES),
+                "max_http_attempts": min(sum(item["max_pages"] for item in endpoint_plans), MAX_TOTAL_PAGES) * 3,
+                "reuse_requested": reuse, "limit_pushdown": safe_row_limit(sql, datasets, requested_children) if not reuse else None}
+
     def start(self, user: str, source_id: str, sql: str, reuse: bool = False, parameters: dict | None = None) -> str:
         source = self.catalog.get(user, source_id)
         if not source:
             raise ValueError("Fonte não encontrada")
         datasets = plan(sql, source)
         parameters = bind_sql_parameters(sql, source, datasets, parameters or {})
+        preview = self.preview(user, source_id, sql, reuse, parameters)
         execution_id = uuid4().hex
-        item = {"id": execution_id, "user": user, "source_id": source_id, "status": "queued", "cancel": Event(), "result": None, "error": None, "started_at": time.time(), "plan": {"datasets": [d["name"] for d in datasets], "max_http_attempts": min(len(datasets) * MAX_PAGES, MAX_TOTAL_PAGES) * 3}, "progress": None}
+        item = {"id": execution_id, "user": user, "source_id": source_id, "status": "queued", "cancel": Event(), "result": None, "error": None, "started_at": time.time(), "plan": preview, "progress": None}
         with self.lock:
             self.executions = {key: value for key, value in self.executions.items() if time.time() - value["started_at"] < SESSION_TTL}
             if sum(1 for value in self.executions.values() if value["status"] in {"queued", "running"}) >= 20 or sum(1 for value in self.executions.values() if value["user"] == user and value["status"] in {"queued", "running"}) >= 2:
@@ -319,6 +381,8 @@ class LiveService:
         fingerprints = {}
         budget = {"remaining": MAX_TOTAL_PAGES}
         try:
+            referenced = {table.name.lower() for table in parse(sql, read="duckdb")[0].find_all(exp.Table)}
+            selected_children = [child for child in child_tables(source) if child["name"].lower() in referenced]
             with self.lock:
                 if not reuse:
                     self.sessions.pop(key, None)
@@ -335,17 +399,33 @@ class LiveService:
                 if reuse and name in frames and fingerprints.get(name) == fingerprint:
                     collection.append({"dataset": name, "pages": 0, "records": len(frames[name]), "complete": True, "reused": True})
                     continue
-                frame, stats = extract(source, dataset, parameters, item["cancel"], deadline, lambda value: item.update(progress=value), budget)
+                row_limit = item["plan"]["limit_pushdown"] if len(datasets) == 1 else None
+                frame, stats = extract(source, dataset, parameters, item["cancel"], deadline, lambda value: item.update(progress=value), budget, row_limit=row_limit)
                 frames[name] = frame
                 fingerprints[name] = fingerprint
                 collection.append(stats)
                 if sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) > 100_000_000:
                     raise ValueError("Execução excede o orçamento total de memória; nenhum resultado parcial foi retornado")
             api_ms = round((time.monotonic() - started) * 1000)
+            child_frames = {child["name"]: child_frame(frames[child["parent_dataset"]], child)
+                            for child in selected_children}
+            if sum(int(f.memory_usage(deep=True).sum()) for f in [*frames.values(), *child_frames.values()]) > 100_000_000:
+                raise ValueError("Execução excede o orçamento total de memória; nenhum resultado parcial foi retornado")
             dataset_columns = {
                 dataset["name"]: [{"name": str(name), "type": str(dtype)} for name, dtype in zip(frames[dataset["name"]].columns, frames[dataset["name"]].dtypes)]
                 for dataset in datasets
             }
+            dataset_columns.update({name: [{"name": str(column), "type": str(dtype)} for column, dtype in zip(frame.columns, frame.dtypes)]
+                                    for name, frame in child_frames.items()})
+            schema_warnings = []
+            for dataset in datasets:
+                expected, dynamic = declared_columns(source, dataset)
+                if dynamic:
+                    continue
+                unexpected = sorted(set(map(str, frames[dataset["name"]].columns)) - expected - {"_empty"})
+                if unexpected:
+                    preview_names = ", ".join(unexpected[:8])
+                    schema_warnings.append(f"{dataset['name']}: campos não descritos no OpenAPI: {preview_names}")
             if item["cancel"].is_set():
                 raise ValueError("Execução cancelada")
             con = duckdb.connect(":memory:", config={"enable_external_access": "false", "memory_limit": "256MB", "threads": "2"})
@@ -353,6 +433,8 @@ class LiveService:
                 item["connection"] = con
                 for dataset in datasets:
                     con.register(dataset["name"], frames[dataset["name"]])
+                for name, frame in child_frames.items():
+                    con.register(name, frame)
                 timer = Timer(max(0.01, deadline - time.monotonic()), con.interrupt)
                 timer.start()
                 try:
@@ -366,7 +448,7 @@ class LiveService:
                 sql_ms = round((time.monotonic() - started) * 1000) - api_ms
                 result_df = pd.DataFrame(tuples, columns=columns)
                 rows = json.loads(result_df.to_json(orient="records", date_format="iso", default_handler=str))
-                item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select", "api_ms": api_ms, "sql_ms": sql_ms, "collection": collection, "dataset_columns": dataset_columns, "complete": True}
+                item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select", "api_ms": api_ms, "sql_ms": sql_ms, "collection": collection, "dataset_columns": dataset_columns, "schema_warnings": schema_warnings, "complete": True}
                 item["status"] = "completed"
                 if reuse and sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) < 100_000_000:
                     with self.lock:
