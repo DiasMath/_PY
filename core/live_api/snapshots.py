@@ -110,6 +110,11 @@ class Snapshot:
             self.state = {"pages": 0, "records": 0, "cursor": None, "seen_cursors": [],
                           "offsets": {}, "collection_complete": False, "complete": False}
             self._write_manifest()
+            for older in self.folder.glob("d-*.duckdb"):
+                try:
+                    older.unlink()
+                except OSError:
+                    raise ValueError("Banco da coleta anterior está em uso; tente atualizar novamente") from None
         # A crash can leave uncommitted bytes after the last durable checkpoint.
         for filename, committed in self.state.get("offsets", {}).items():
             path = self.folder / filename

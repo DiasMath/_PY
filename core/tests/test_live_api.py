@@ -11,7 +11,7 @@ from core.live_api.catalog import Catalog, SourceInput, SourceUpdate, api_key_va
 from core.live_api.service import LiveService, bind_sql_parameters, extract, plan
 from core.adapters.api_adapter import APISourceAdapter
 from core.live_api.http import get as pinned_https_get
-from core.live_api.snapshots import prune_source_snapshots, source_folder
+from core.live_api.snapshots import Snapshot, prune_source_snapshots, source_folder
 from threading import Event
 
 
@@ -630,6 +630,18 @@ class LiveApiTests(unittest.TestCase):
         os.utime(manifest, (old, old))
         prune_source_snapshots(Path(self.temp.name), "alice", self.source["id"])
         self.assertFalse(folder.exists())
+
+    def test_refresh_releases_previous_database_quota(self):
+        snapshot = Snapshot(Path(self.temp.name), "alice", self.source, self.source["datasets"][0], {})
+        snapshot.folder.mkdir(parents=True)
+        older = snapshot.folder / "d-old.duckdb"
+        older.write_bytes(b"old database")
+        snapshot.state = {"pages": 1, "records": 1, "complete": True, "offsets": {},
+                          "database_file": older.name}
+        snapshot._write_manifest()
+        snapshot.prepare(refresh=True)
+        self.assertFalse(older.exists())
+        self.assertEqual(snapshot.state["pages"], 0)
 
     def test_adapter_auth_retry_and_rate_configuration(self):
         outcomes = [response({"error": "later"}), response({"ok": True})]
