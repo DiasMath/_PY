@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import time
 from threading import Event
 from uuid import uuid4
 
@@ -18,6 +19,8 @@ from core.live_api.children import child_frame, declared_columns
 
 
 MAX_SNAPSHOT_BYTES = int(os.getenv("LIVE_API_MAX_SNAPSHOT_BYTES", str(1_000_000_000)))
+MAX_SOURCE_BYTES = int(os.getenv("LIVE_API_MAX_SOURCE_BYTES", str(2_000_000_000)))
+SNAPSHOT_TTL_SECONDS = int(os.getenv("LIVE_API_SNAPSHOT_TTL_SECONDS", str(7 * 86400)))
 
 
 def quote_ident(value: str) -> str:
@@ -42,6 +45,32 @@ def clear_source_snapshots(root: Path, user: str, source_id: str) -> None:
         raise ValueError("Diretório de coleta inválido")
     if target.exists():
         shutil.rmtree(target)
+
+
+def prune_source_snapshots(root: Path, user: str, source_id: str) -> None:
+    """Remove expired collection folders while the caller holds the source lock."""
+    base = source_folder(root, user, source_id).resolve()
+    if not base.is_relative_to((root / "s").resolve()):
+        raise ValueError("Diretório de coleta inválido")
+    if not base.is_dir():
+        return
+    cutoff = time.time() - SNAPSHOT_TTL_SECONDS
+    for folder in base.iterdir():
+        if not folder.is_dir() or folder.is_symlink() or not re.fullmatch(r"[0-9a-f]{32}", folder.name):
+            continue
+        target = folder.resolve()
+        if not target.is_relative_to(base):
+            continue
+        manifest = folder / "manifest.json"
+        latest = manifest.stat().st_mtime if manifest.is_file() else folder.stat().st_mtime
+        if latest < cutoff:
+            shutil.rmtree(target)
+
+
+def source_bytes(folder: Path) -> int:
+    if not folder.is_dir():
+        return 0
+    return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file() and not path.is_symlink())
 
 
 class Snapshot:
@@ -118,6 +147,8 @@ class Snapshot:
                 offsets[filename] = stream.tell()
         if sum(offsets.values()) > MAX_SNAPSHOT_BYTES:
             raise ValueError("Coleta excedeu o espaço permitido; aumente LIVE_API_MAX_SNAPSHOT_BYTES para continuar")
+        if source_bytes(self.source_folder) > MAX_SOURCE_BYTES:
+            raise ValueError("Coletas da conexão excederam o espaço permitido; remova ou atualize fontes antigas")
         self.state = {**self.state, **checkpoint, "offsets": offsets,
                       "collection_complete": checkpoint["complete"], "complete": False}
         self._write_manifest()
@@ -155,6 +186,10 @@ class Snapshot:
         if cancelled and cancelled.is_set():
             path.unlink(missing_ok=True)
             raise ValueError("Execução cancelada")
+        replaceable = sum(older.stat().st_size for older in self.folder.glob("d-*.duckdb") if older != path)
+        if source_bytes(self.source_folder) - replaceable > MAX_SOURCE_BYTES:
+            path.unlink(missing_ok=True)
+            raise ValueError("Coletas da conexão excederam o espaço permitido; remova ou atualize fontes antigas")
         self.state = {**self.state, "complete": True, "database_file": name}
         self._write_manifest()
         for older in self.folder.glob("d-*.duckdb"):

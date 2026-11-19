@@ -2,50 +2,76 @@ from __future__ import annotations
 
 import hashlib
 import base64
-import ipaddress
 import json
 import os
 from pathlib import Path
 import re
-import socket
 from threading import RLock
 from urllib.parse import urlparse
 from uuid import uuid4
 
 import jsonref
-import requests
 import yaml
 from pydantic import BaseModel, Field, model_validator
 from cryptography.fernet import Fernet
 from core.live_api.children import child_tables
+from core.live_api.http import get as pinned_https_get, public_address
 
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
 
 
 def public_https_url(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-        raise ValueError("A URL deve usar HTTPS público, sem credenciais embutidas")
-    try:
-        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        raise ValueError("Não foi possível resolver o host da URL") from exc
-    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
-        raise ValueError("Endereços internos ou privados não são permitidos")
+    public_address(url)
     return url
 
 
+def validate_auth_envs(auth: dict) -> None:
+    allowed = {item.strip() for item in os.getenv("LIVE_API_ALLOWED_SECRET_ENVS", "").split(",") if item.strip()}
+    for field, value in auth.items():
+        if field.endswith("_env"):
+            if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+                raise ValueError(f"Referência de variável inválida: {field}")
+            if value not in allowed:
+                raise ValueError(f"Variável {value} não autorizada para conexões Live API")
+
+
 def _reject_external_refs(value: object) -> None:
-    if isinstance(value, dict):
-        ref = value.get("$ref")
-        if ref is not None and (not isinstance(ref, str) or not ref.startswith("#/")):
-            raise ValueError("Apenas referências internas da especificação são permitidas")
-        for child in value.values():
-            _reject_external_refs(child)
-    elif isinstance(value, list):
-        for child in value:
-            _reject_external_refs(child)
+    """Bound reference expansion before jsonref materializes the document."""
+    root = value
+    budget = [50_000]
+
+    def walk(node: object, depth: int, ancestors: frozenset[int], refs: frozenset[str]) -> None:
+        budget[0] -= 1
+        if budget[0] < 0 or depth > 64:
+            raise ValueError("Especificação possui referências ou profundidade excessivas")
+        if not isinstance(node, (dict, list)):
+            return
+        if id(node) in ancestors:
+            raise ValueError("Especificação possui estrutura recursiva")
+        ancestors = ancestors | {id(node)}
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if ref is not None:
+                if not isinstance(ref, str) or not ref.startswith("#/"):
+                    raise ValueError("Apenas referências internas da especificação são permitidas")
+                if ref in refs:
+                    raise ValueError("Referência recursiva não é suportada")
+                target = root
+                try:
+                    for part in ref[2:].split("/"):
+                        part = part.replace("~1", "/").replace("~0", "~")
+                        target = target[int(part)] if isinstance(target, list) else target[part]
+                except (KeyError, IndexError, TypeError, ValueError) as exc:
+                    raise ValueError("Referência interna não encontrada") from exc
+                walk(target, depth + 1, ancestors, refs | {ref})
+            for child in node.values():
+                walk(child, depth + 1, ancestors, refs)
+        else:
+            for child in node:
+                walk(child, depth + 1, ancestors, refs)
+
+    walk(value, 0, frozenset(), frozenset())
 
 
 def parse_spec(text: str) -> dict:
@@ -62,19 +88,10 @@ def parse_spec(text: str) -> dict:
 
 
 def fetch_spec(url: str) -> dict:
-    public_https_url(url)
-    response = requests.get(url, timeout=10, allow_redirects=False, stream=True)
-    if response.is_redirect:
-        raise ValueError("Redirecionamento da documentação não é permitido")
+    response = pinned_https_get(url, timeout=10, max_bytes=2_000_000)
     if not response.ok:
         raise ValueError(f"A URL da documentação retornou HTTP {response.status_code}. Informe o arquivo OpenAPI JSON/YAML, não apenas a URL base da API")
-    parts, size = [], 0
-    for part in response.iter_content(65536):
-        size += len(part)
-        if size > 2_000_000:
-            raise ValueError("Especificação excede 2 MB")
-        parts.append(part)
-    return parse_spec(b"".join(parts).decode("utf-8"))
+    return parse_spec(response.content.decode("utf-8"))
 
 
 class Pagination(BaseModel):
@@ -146,7 +163,7 @@ def public_source(source: dict) -> dict:
     result["child_tables"] = child_tables(source | {"operations": result["operations"]})
     result["spec_url"] = source.get("spec_url")
     return result | {
-        "auth": {key: auth[key] for key in ("kind", "key_env", "header_name", "key_prefix", "username_env", "password_env") if key in auth} | {"has_key": bool(auth.get("key_ciphertext"))}
+        "auth": {key: auth[key] for key in ("kind", "key_env", "header_name", "key_prefix", "username_env", "password_env", "client_id_env", "client_secret_env", "token_url_env", "scope_env") if key in auth} | {"has_key": bool(auth.get("key_ciphertext"))}
     }
 
 
@@ -316,15 +333,17 @@ class Catalog:
         allowed_auth_fields = {"kind", "key_env", "key_value", "header_name", "send_as", "key_prefix", "username_env", "password_env", "client_id_env", "client_secret_env", "token_url_env", "redirect_uri_env", "scope_env", "tenant_id_env"}
         if set(source.auth) - allowed_auth_fields:
             raise ValueError("Campo de autenticação não suportado")
-        for field, value in source.auth.items():
-            if field.endswith("_env") and (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", value)):
-                raise ValueError(f"Referência de variável inválida: {field}")
+        validate_auth_envs(source.auth)
         if source.auth.get("kind") == "api_key" and not (source.auth.get("key_env") or source.auth.get("key_value")):
             raise ValueError("Informe a API Key ou sua variável de ambiente")
         if "key_value" in source.auth and (source.auth.get("kind") != "api_key" or not isinstance(source.auth["key_value"], str) or not 1 <= len(source.auth["key_value"]) <= 4096):
             raise ValueError("API Key inválida")
         if source.auth.get("kind") == "basic_auth" and not (source.auth.get("username_env") and source.auth.get("password_env")):
             raise ValueError("Informe as variáveis de usuário e senha")
+        if source.auth.get("kind") == "oauth2_client_credentials" and not all(source.auth.get(field) for field in ("client_id_env", "client_secret_env", "token_url_env")):
+            raise ValueError("Informe variáveis de Client ID, Client Secret e Token URL para OAuth2")
+        if source.auth.get("kind") == "oauth2_generic":
+            raise ValueError("OAuth2 Authorization Code ainda não está disponível no Live SQL")
         if source.auth.get("header_name") and not re.fullmatch(r"[A-Za-z0-9-]+", source.auth["header_name"]):
             raise ValueError("Nome do header inválido")
         if source.auth.get("key_prefix", "") not in {"", "Bearer ", "Token "}:
@@ -350,7 +369,7 @@ class Catalog:
                 raise ValueError("Fonte não encontrada")
             auth = dict(update.auth)
             if auth.get("kind") == "api_key" and not auth.get("key_value") and not auth.get("key_env") and current["auth"].get("key_ciphertext"):
-                auth["key_env"] = "LIVE_API_PRESERVED_KEY"
+                auth["key_value"] = "preserved-key-placeholder"
                 preserve_key = True
             else:
                 preserve_key = False
@@ -359,7 +378,7 @@ class Catalog:
                                     spec=current["spec"], auth=auth, datasets=update.datasets)
             validated = self._validated_record(candidate)
             if preserve_key:
-                validated["auth"].pop("key_env", None)
+                validated["auth"].pop("key_ciphertext", None)
                 validated["auth"]["key_ciphertext"] = current["auth"]["key_ciphertext"]
             current.update({key: validated[key] for key in ("name", "tenant_id", "base_url", "auth", "datasets")})
             self._write(user, source_id, current)

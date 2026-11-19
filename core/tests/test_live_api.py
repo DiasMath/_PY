@@ -10,6 +10,8 @@ import requests
 from core.live_api.catalog import Catalog, SourceInput, SourceUpdate, api_key_value, public_source, operations, parse_spec, public_https_url, suggested_datasets, fetch_spec
 from core.live_api.service import LiveService, bind_sql_parameters, extract, plan
 from core.adapters.api_adapter import APISourceAdapter
+from core.live_api.http import get as pinned_https_get
+from core.live_api.snapshots import prune_source_snapshots, source_folder
 from threading import Event
 
 
@@ -57,6 +59,13 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(len(ops), 3)
         self.assertEqual(next(o for o in ops if o["operation_id"] == "getItem")["response_schema"]["properties"]["id"]["type"], "integer")
         self.assertEqual(next(o for o in ops if o["operation_id"] == "getItem")["parameters"][0]["in"], "path")
+
+    def test_recursive_spec_reference_is_rejected_before_expansion(self):
+        import json
+        recursive = {"openapi": "3.0.3", "info": {"title": "Recursive", "version": "1"},
+                     "paths": {}, "components": {"schemas": {"Node": {"$ref": "#/components/schemas/Node"}}}}
+        with self.assertRaisesRegex(ValueError, "recursiva"):
+            parse_spec(json.dumps(recursive))
 
     def test_catalog_isolation_and_secret_validation(self):
         self.assertIsNone(self.catalog.get("bob", self.source["id"]))
@@ -115,7 +124,7 @@ class LiveApiTests(unittest.TestCase):
 
     def test_environment_api_key_reaches_sql_request_header(self):
         key = "environment-fixture-key"
-        with patch.dict("os.environ", {"LIVE_TEST_API_KEY": key}):
+        with patch.dict("os.environ", {"LIVE_TEST_API_KEY": key, "LIVE_API_ALLOWED_SECRET_ENVS": "LIVE_TEST_API_KEY"}):
             with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
                 source = self.catalog.create("alice", self.input.model_copy(update={"auth": {
                     "kind": "api_key", "key_env": "LIVE_TEST_API_KEY", "header_name": "X-Test-Key"
@@ -564,6 +573,64 @@ class LiveApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             public_https_url("https://127.0.0.1/private")
 
+    def test_validated_ip_is_the_connection_target(self):
+        from unittest.mock import Mock
+        dns = [(2, 1, 6, "", ("93.184.215.14", 443))]
+        raw = Mock(status=200, headers={"Content-Type": "application/json"})
+        raw.stream.return_value = iter([b'{"ok": true}'])
+        pool = Mock()
+        pool.urlopen.return_value = raw
+        with patch("core.live_api.http.socket.getaddrinfo", return_value=dns) as lookup, \
+             patch("core.live_api.http.urllib3.HTTPSConnectionPool", return_value=pool) as factory:
+            result = pinned_https_get("https://example.com/items", params={"page": 2})
+        self.assertEqual(result.json(), {"ok": True})
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(factory.call_args.args[0], "93.184.215.14")
+        self.assertEqual(factory.call_args.kwargs["server_hostname"], "example.com")
+        self.assertEqual(pool.urlopen.call_args.args[1], "/items?page=2")
+
+    def test_unlisted_environment_secret_cannot_be_forwarded(self):
+        candidate = self.input.model_copy(update={"auth": {"kind": "api_key", "key_env": "SERVER_SECRET"}})
+        with patch.dict("os.environ", {"SERVER_SECRET": "private", "LIVE_API_ALLOWED_SECRET_ENVS": ""}), \
+             patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+            with self.assertRaisesRegex(ValueError, "não autorizada"):
+                self.catalog.create("alice", candidate)
+
+    def test_oauth_client_credentials_uses_pinned_token_and_bearer_header(self):
+        import copy
+        auth = {"kind": "oauth2_client_credentials", "client_id_env": "LIVE_CLIENT_ID",
+                "client_secret_env": "LIVE_CLIENT_SECRET", "token_url_env": "LIVE_TOKEN_URL",
+                "scope_env": "LIVE_SCOPE"}
+        source = copy.deepcopy(self.source)
+        source["auth"] = auth
+        calls = []
+        def api_get(url, **kwargs):
+            calls.append(kwargs["headers"].get("Authorization"))
+            return response([{"group": "a"}])
+        env = {"LIVE_API_ALLOWED_SECRET_ENVS": "LIVE_CLIENT_ID,LIVE_CLIENT_SECRET,LIVE_TOKEN_URL,LIVE_SCOPE",
+               "LIVE_CLIENT_ID": "client", "LIVE_CLIENT_SECRET": "secret",
+               "LIVE_TOKEN_URL": "https://login.example.com/token", "LIVE_SCOPE": "read"}
+        with patch.dict("os.environ", env), \
+             patch("core.live_api.service.public_address", return_value=("login.example.com", 443, "93.184.215.14")), \
+             patch("core.live_api.service.pinned_https_post", return_value=response({"access_token": "fixture-token", "expires_in": 3600})) as token_post, \
+             patch("core.live_api.service._safe_http_get", side_effect=api_get):
+            frame, _ = extract(source, source["datasets"][1], {}, Event(), time.monotonic() + 5)
+        self.assertEqual(len(frame), 1)
+        self.assertEqual(token_post.call_count, 1)
+        self.assertEqual(calls, ["Bearer fixture-token"])
+
+    def test_expired_snapshot_is_pruned(self):
+        import os
+        import json
+        folder = source_folder(Path(self.temp.name), "alice", self.source["id"]) / ("a" * 32)
+        folder.mkdir(parents=True)
+        manifest = folder / "manifest.json"
+        manifest.write_text(json.dumps({"complete": True}))
+        old = time.time() - 9 * 86400
+        os.utime(manifest, (old, old))
+        prune_source_snapshots(Path(self.temp.name), "alice", self.source["id"])
+        self.assertFalse(folder.exists())
+
     def test_adapter_auth_retry_and_rate_configuration(self):
         outcomes = [response({"error": "later"}), response({"ok": True})]
         outcomes[0].status_code = 503
@@ -631,7 +698,7 @@ class LiveApiTests(unittest.TestCase):
     def test_spec_url_http_error_explains_wrong_documentation_url(self):
         missing = requests.Response()
         missing.status_code = 404
-        with patch("core.live_api.catalog.public_https_url"), patch("core.live_api.catalog.requests.get", return_value=missing):
+        with patch("core.live_api.catalog.pinned_https_get", return_value=missing):
             with self.assertRaisesRegex(ValueError, "HTTP 404.*OpenAPI"):
                 fetch_spec("https://example.com/api/v3")
 

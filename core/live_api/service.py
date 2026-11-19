@@ -17,9 +17,11 @@ from sqlglot import exp, parse
 
 from core.adapters.api_adapter import APISourceAdapter
 from core.errors.exceptions import ConfigurationError, DataExtractionError
-from core.live_api.catalog import Catalog, public_https_url, api_key_value
+from core.live_api.catalog import Catalog, api_key_value, validate_auth_envs
+from core.live_api.http import get as pinned_https_get, post as pinned_https_post, public_address
+from core.auth.client_credentials_client import ClientCredentialsClient
 from core.live_api.children import child_frame, child_tables, declared_columns
-from core.live_api.snapshots import Snapshot, clear_source_snapshots, quote_ident
+from core.live_api.snapshots import Snapshot, clear_source_snapshots, prune_source_snapshots, quote_ident
 
 
 MAX_PAGES = int(os.getenv("LIVE_API_MAX_PAGES", "20"))
@@ -191,20 +193,7 @@ def at_path(payload: object, path: str | None) -> object:
 
 
 def _safe_http_get(url: str, **kwargs):
-    public_https_url(url)
-    response = requests.get(url, allow_redirects=False, stream=True, **kwargs)
-    if response.is_redirect:
-        raise ValueError("Redirecionamento da API não é permitido")
-    # Bound response bodies before parsing JSON.
-    chunks, size = [], 0
-    for chunk in response.iter_content(65536):
-        size += len(chunk)
-        if size > 8_000_000:
-            response.close()
-            raise ValueError("Resposta da API excede 8 MB")
-        chunks.append(chunk)
-    response._content = b"".join(chunks)
-    return response
+    return pinned_https_get(url, **kwargs)
 
 
 def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None,
@@ -235,10 +224,28 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
     if "{" in path:
         raise ValueError("Rota possui parâmetros não preenchidos")
     auth = source["auth"]
-    adapter = APISourceAdapter(endpoint=path, base_url=source["base_url"], auth=auth,
+    validate_auth_envs(auth)
+    if auth.get("kind") == "oauth2_generic":
+        raise ValueError("OAuth2 Authorization Code ainda não está disponível no Live SQL")
+    adapter_auth = {"kind": "none"} if auth.get("kind") == "oauth2_client_credentials" else auth
+    adapter = APISourceAdapter(endpoint=path, base_url=source["base_url"], auth=adapter_auth,
                                api_key_value=api_key_value(auth),
                                requests_per_minute=int(source.get("requests_per_minute", 60)),
                                _http_get=_safe_http_get)
+    if auth.get("kind") == "oauth2_client_credentials":
+        values = {}
+        for field in ("client_id_env", "client_secret_env", "token_url_env"):
+            env_name = auth[field]
+            values[field] = os.getenv(env_name)
+            if not values[field]:
+                raise ValueError(f"Variável OAuth2 não definida no backend: {env_name}")
+        token_url = values["token_url_env"]
+        public_address(token_url)
+        adapter._auth_client = ClientCredentialsClient(
+            token_url=token_url, client_id=values["client_id_env"],
+            client_secret=values["client_secret_env"],
+            scope=os.environ.get(auth.get("scope_env", ""), ""), http_post=pinned_https_post,
+        )
     adapter._timeout = 10
     adapter._max_retries = min(adapter._max_retries, 3)
     rows = []
@@ -504,6 +511,7 @@ class LiveService:
         snapshots = {}
         con = None
         try:
+            prune_source_snapshots(self.catalog.root, item["user"], item["source_id"])
             referenced = {table.name.lower() for table in parse(sql, read="duckdb")[0].find_all(exp.Table)}
             all_children = child_tables(source)
             for dataset in datasets:

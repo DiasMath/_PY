@@ -38,11 +38,13 @@ class ClientCredentialsClient(BaseAuthClient):
         client_secret: str,
         scope: str,
         expiry_buffer: int = 300,
+        http_post=None,
     ):
         self.token_url = token_url
         self.client_id = client_id
         self.client_secret = client_secret
         self.scope = scope
+        self._http_post = http_post or requests.post
 
         # Buffer de segurança: renova o token se faltar menos de X segundos
         # para expirar (padrão: 5 minutos).
@@ -100,23 +102,22 @@ class ClientCredentialsClient(BaseAuthClient):
             "grant_type": "client_credentials",
             "client_id": self.client_id,
             "client_secret": self.client_secret,
-            "scope": self.scope,
         }
+        if self.scope:
+            payload["scope"] = self.scope
 
         try:
-            response = requests.post(self.token_url, data=payload, timeout=30)
+            response = self._http_post(self.token_url, data=payload, timeout=30)
             response.raise_for_status()
             data = response.json()
         except requests.exceptions.RequestException as e:
-            msg = f"Falha ao obter token client_credentials: {e}"
-            if e.response is not None:
-                msg += f" | Resposta: {e.response.text}"
-            raise AuthenticationError(msg) from e
+            status = f" HTTP {e.response.status_code}" if e.response is not None else ""
+            raise AuthenticationError(f"Falha ao obter token client_credentials{status}") from e
 
         access_token = data.get("access_token")
         if not access_token:
             raise AuthenticationError(
-                f"Resposta do token_url não contém 'access_token': {data}"
+                "Resposta do token_url não contém 'access_token'"
             )
 
         expires_in = int(data.get("expires_in", 3600))
