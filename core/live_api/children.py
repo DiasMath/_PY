@@ -78,7 +78,7 @@ def declared_columns(source: dict, dataset: dict) -> tuple[set[str], bool]:
     return result, bool(record.get("additionalProperties"))
 
 
-def child_frame(parent: pd.DataFrame, child: dict) -> pd.DataFrame:
+def child_frame(parent: pd.DataFrame, child: dict, row_offset: int = 0) -> pd.DataFrame:
     columns = [column["name"] for column in child["columns"]]
     field = child["field"]
     if field not in parent.columns:
@@ -92,7 +92,7 @@ def child_frame(parent: pd.DataFrame, child: dict) -> pd.DataFrame:
             continue
         for item in items:
             if isinstance(item, dict):
-                rows.append({"parent_id": parent_id, "_parent_row": parent_row,
+                rows.append({"parent_id": parent_id, "_parent_row": row_offset + parent_row,
                              **{name: values[parent_row] for name, values in inherited.items()}, **{
                     key: value for key, value in item.items() if key not in {"parent_id", "_parent_row"}
                 }})

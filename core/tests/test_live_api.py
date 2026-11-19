@@ -404,12 +404,41 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(preview["child_tables"], ["groups_gadgets"])
         self.assertEqual(preview["endpoints"][0]["path"], "/groups")
 
+    def test_child_rows_keep_parent_position_across_pages(self):
+        updated = __import__("copy").deepcopy(SPEC)
+        updated["components"]["schemas"]["Item"]["properties"]["gadgets"] = {
+            "type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}}}
+        }
+        source, _ = self.catalog.sync("alice", self.source["id"], updated)
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(params["page"])
+            if params["page"] == 1:
+                return response({"items": [{"id": 1, "gadgets": [{"name": "A"}]},
+                                           {"id": 2, "gadgets": [{"name": "B"}]}]})
+            return response({"items": [{"id": 3, "gadgets": [{"name": "C"}]}]})
+        service = LiveService(self.catalog)
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            eid = service.start("alice", source["id"], "SELECT _parent_row, parent_id, name FROM items_gadgets ORDER BY _parent_row", True)
+            for _ in range(100):
+                result = service.get("alice", eid)
+                if result["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(result["result"]["rows"], [
+            {"_parent_row": 0, "parent_id": 1, "name": "A"},
+            {"_parent_row": 1, "parent_id": 2, "name": "B"},
+            {"_parent_row": 2, "parent_id": 3, "name": "C"},
+        ])
+        self.assertEqual(calls, [1, 2])
+
     def test_simple_limit_reduces_page_size_and_complex_limit_does_not(self):
         service = LiveService(self.catalog)
         self.assertEqual(service.preview("alice", self.source["id"], "SELECT id FROM items LIMIT 1")["limit_pushdown"], 1)
         self.assertIsNone(service.preview("alice", self.source["id"], "SELECT id FROM items WHERE id = 1 LIMIT 1")["limit_pushdown"])
         self.assertIsNone(service.preview("alice", self.source["id"], "SELECT id FROM items ORDER BY id LIMIT 1")["limit_pushdown"])
-        self.assertIsNone(service.preview("alice", self.source["id"], "SELECT id FROM items LIMIT 1", reuse=True)["limit_pushdown"])
+        self.assertEqual(service.preview("alice", self.source["id"], "SELECT id FROM items LIMIT 1", reuse=True)["limit_pushdown"], 1)
         calls = []
         def fake_request(adapter, url, params, limiter):
             calls.append(dict(params))
@@ -424,6 +453,112 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed", result["error"])
         self.assertEqual(result["result"]["rows"], [{"id": 1}])
         self.assertEqual(calls, [{"page": 1, "limit": 1}])
+
+    def test_complete_snapshot_reads_beyond_twenty_pages_and_reuses_all_rows(self):
+        service = LiveService(self.catalog)
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            page = params["page"]
+            calls.append(page)
+            return response({"items": [{"id": page * 2 - 1}, {"id": page * 2}]} if page <= 20 else {"items": []})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            first_id = service.start("alice", self.source["id"], "SELECT COUNT(*) AS total FROM items", True)
+            for _ in range(200):
+                first = service.get("alice", first_id)
+                if first["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(first["status"], "completed", first["error"])
+            self.assertEqual(first["result"]["rows"], [{"total": 40}])
+            self.assertEqual(calls, list(range(1, 22)))
+            cached_preview = service.preview("alice", self.source["id"], "SELECT id FROM items LIMIT 1", True)
+            self.assertTrue(cached_preview["endpoints"][0]["cached"])
+            self.assertIsNone(cached_preview["limit_pushdown"])
+            restarted_service = LiveService(self.catalog)
+            second_id = restarted_service.start("alice", self.source["id"], "SELECT SUM(id) AS total FROM items", True)
+            for _ in range(200):
+                second = restarted_service.get("alice", second_id)
+                if second["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(second["status"], "completed", second["error"])
+            self.assertEqual(second["result"]["rows"], [{"total": 820.0}])
+            self.assertTrue(second["result"]["collection"][0]["reused"])
+            self.assertEqual(calls, list(range(1, 22)))
+
+    def test_limited_preview_does_not_cache_partial_rows_as_complete(self):
+        service = LiveService(self.catalog)
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(params["limit"])
+            return response({"items": [{"id": n} for n in range(1, params["limit"] + 1)]})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            for limit in (1, 2):
+                eid = service.start("alice", self.source["id"], f"SELECT id FROM items LIMIT {limit}", True)
+                for _ in range(100):
+                    result = service.get("alice", eid)
+                    if result["status"] not in {"queued", "running"}:
+                        break
+                    time.sleep(.05)
+                self.assertEqual(result["status"], "completed", result["error"])
+                self.assertEqual(len(result["result"]["rows"]), limit)
+        self.assertEqual(calls, [1, 2])
+
+    def test_failed_snapshot_resumes_from_last_saved_page(self):
+        service = LiveService(self.catalog)
+        calls = []
+        fail_once = True
+        def fake_request(adapter, url, params, limiter):
+            nonlocal fail_once
+            page = params["page"]
+            calls.append(page)
+            if page == 5 and fail_once:
+                fail_once = False
+                raise ValueError("falha temporária")
+            return response({"items": [{"id": page * 2 - 1}, {"id": page * 2}]} if page <= 7 else {"items": []})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            first_id = service.start("alice", self.source["id"], "SELECT COUNT(*) AS total FROM items", True)
+            for _ in range(200):
+                first = service.get("alice", first_id)
+                if first["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(first["status"], "failed")
+            second_id = service.start("alice", self.source["id"], "SELECT COUNT(*) AS total FROM items", True)
+            for _ in range(200):
+                second = service.get("alice", second_id)
+                if second["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(second["status"], "completed", second["error"])
+            self.assertEqual(second["result"]["rows"], [{"total": 14}])
+            self.assertEqual(calls, [1, 2, 3, 4, 5, 5, 6, 7, 8])
+            self.assertTrue(second["result"]["collection"][0]["resumed"])
+
+    def test_complete_pages_survive_failure_before_sql_table_is_built(self):
+        service = LiveService(self.catalog)
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(params["page"])
+            return response({"items": [{"id": 1}, {"id": 2}]} if params["page"] == 1 else {"items": []})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            with patch("core.live_api.service.Snapshot.materialize", side_effect=RuntimeError("interrupted")):
+                first_id = service.start("alice", self.source["id"], "SELECT COUNT(*) AS total FROM items", True)
+                for _ in range(100):
+                    first = service.get("alice", first_id)
+                    if first["status"] not in {"queued", "running"}:
+                        break
+                    time.sleep(.05)
+            self.assertEqual(first["status"], "failed")
+            second_id = service.start("alice", self.source["id"], "SELECT COUNT(*) AS total FROM items", True)
+            for _ in range(100):
+                second = service.get("alice", second_id)
+                if second["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(second["status"], "completed", second["error"])
+            self.assertEqual(second["result"]["rows"], [{"total": 2}])
+            self.assertEqual(calls, [1, 2])
 
     def test_ssrf_private_host_rejected(self):
         with self.assertRaises(ValueError):
@@ -595,6 +730,14 @@ class LiveApiTests(unittest.TestCase):
             self.assertTrue(third["result"]["collection"][0]["reused"])
             service.close_session("alice", self.source["id"])
             self.assertNotIn(("alice", self.source["id"]), service.sessions)
+            fourth_id = service.start("alice", self.source["id"], "SELECT id FROM items WHERE id = 1", True, {"items": {"path": {}, "query": {}}})
+            for _ in range(100):
+                fourth = service.get("alice", fourth_id)
+                if fourth["status"] not in {"queued", "running"}:
+                    break
+                time.sleep(.05)
+            self.assertEqual(fourth["status"], "completed", fourth["error"])
+            self.assertGreater(len(calls), request_count)
 
 
 if __name__ == "__main__":

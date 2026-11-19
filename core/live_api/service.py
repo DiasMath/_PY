@@ -19,6 +19,7 @@ from core.adapters.api_adapter import APISourceAdapter
 from core.errors.exceptions import ConfigurationError, DataExtractionError
 from core.live_api.catalog import Catalog, public_https_url, api_key_value
 from core.live_api.children import child_frame, child_tables, declared_columns
+from core.live_api.snapshots import Snapshot, clear_source_snapshots, quote_ident
 
 
 MAX_PAGES = int(os.getenv("LIVE_API_MAX_PAGES", "20"))
@@ -26,6 +27,8 @@ MAX_TOTAL_PAGES = int(os.getenv("LIVE_API_MAX_TOTAL_PAGES", "40"))
 MAX_RECORDS = int(os.getenv("LIVE_API_MAX_RECORDS", "50000"))
 MAX_RESULTS = int(os.getenv("LIVE_API_MAX_RESULTS", "10000"))
 MAX_SECONDS = int(os.getenv("LIVE_API_MAX_SECONDS", "90"))
+MAX_SNAPSHOT_SECONDS = int(os.getenv("LIVE_API_MAX_SNAPSHOT_SECONDS", "3600"))
+MAX_SNAPSHOT_PAGES = int(os.getenv("LIVE_API_MAX_SNAPSHOT_PAGES", "100000"))
 
 
 def execution_error(exc: Exception) -> str:
@@ -204,7 +207,9 @@ def _safe_http_get(url: str, **kwargs):
     return response
 
 
-def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None, budget: dict | None = None, row_limit: int | None = None) -> tuple[pd.DataFrame, dict]:
+def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None,
+            budget: dict | None = None, row_limit: int | None = None, page_sink=None,
+            resume: dict | None = None, max_pages: int = MAX_PAGES) -> tuple[pd.DataFrame, dict]:
     op = next(o for o in source["operations"] if o["operation_id"] == dataset["operation_id"])
     path = op["path"]
     declared = {(p["name"], p["in"]): p for p in op["parameters"]}
@@ -237,16 +242,19 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
     adapter._timeout = 10
     adapter._max_retries = min(adapter._max_retries, 3)
     rows = []
-    pages = 0
-    total = None
+    pages = int((resume or {}).get("pages", 0))
+    record_count = int((resume or {}).get("records", 0))
+    total = (resume or {}).get("reported_total")
     limited = False
     effective_size = min(paging["size"], row_limit) if row_limit and paging["mode"] in {"page", "cursor"} else paging["size"]
-    cursor = query_values.get(paging["cursor_param"]) if paging["mode"] == "cursor" else None
-    seen_cursors = {cursor} if cursor else set()
+    cursor = (resume or {}).get("cursor", query_values.get(paging["cursor_param"])) if paging["mode"] == "cursor" else None
+    seen_cursors = set((resume or {}).get("seen_cursors", []))
+    if cursor:
+        seen_cursors.add(cursor)
     while True:
         if cancelled.is_set() or time.monotonic() > deadline:
             raise ValueError("Extração cancelada ou tempo limite excedido; nenhum resultado parcial foi retornado")
-        if pages >= MAX_PAGES:
+        if pages >= max_pages:
             raise ValueError("Orçamento de páginas atingido; nenhum resultado parcial foi retornado")
         if budget is not None:
             if budget["remaining"] <= 0:
@@ -270,38 +278,45 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         if not isinstance(page_data, list) or any(not isinstance(item, dict) for item in page_data):
             raise ValueError("Resposta não é lista de objetos nem objeto JSON")
         pages += 1
-        rows.extend(page_data)
+        if not page_sink:
+            rows.extend(page_data)
+        record_count += len(page_data)
         if row_limit and len(rows) >= row_limit:
             rows = rows[:row_limit]
             limited = True
-        if progress:
-            progress({"dataset": dataset["name"], "pages": pages, "records": len(rows)})
-        if len(rows) > MAX_RECORDS:
+        if not page_sink and len(rows) > MAX_RECORDS:
             raise ValueError("Orçamento de registros atingido; nenhum resultado parcial foi retornado")
-        if limited:
-            break
-        if paging["mode"] == "none":
-            break
-        if paging["mode"] == "cursor":
+        complete = limited or paging["mode"] == "none"
+        if not complete and paging["mode"] == "cursor":
             next_cursor = payload
             for part in paging["cursor_path"].split("."):
                 next_cursor = next_cursor.get(part) if isinstance(next_cursor, dict) else None
             if not next_cursor:
-                break
-            if not isinstance(next_cursor, str) or next_cursor in seen_cursors:
+                complete = True
+            elif not isinstance(next_cursor, str) or next_cursor in seen_cursors:
                 raise ValueError("Cursor de paginação inválido ou repetido; nenhum resultado parcial foi retornado")
-            seen_cursors.add(next_cursor)
-            cursor = next_cursor
-            continue
-        if paging.get("total_path"):
+            else:
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+        elif not complete and paging["mode"] == "page" and paging.get("total_path"):
             total = int(at_path(payload, paging["total_path"]))
-            if len(rows) >= total:
-                break
-        elif paging.get("has_more_path"):
+            complete = record_count >= total
+        elif not complete and paging["mode"] == "page" and paging.get("has_more_path"):
             if not at_path(payload, paging["has_more_path"]):
-                break
-        elif len(page_data) < paging["size"]:
+                complete = True
+        elif not complete and paging["mode"] == "page" and len(page_data) < paging["size"]:
+            complete = True
+        if page_sink:
+            page_sink(page_data, {"pages": pages, "records": record_count, "cursor": cursor,
+                                  "seen_cursors": sorted(seen_cursors), "reported_total": total,
+                                  "complete": complete})
+        if progress:
+            progress({"dataset": dataset["name"], "pages": pages, "records": record_count if page_sink else len(rows)})
+        if complete:
             break
+    if page_sink:
+        return pd.DataFrame(), {"dataset": dataset["name"], "operation_id": op["operation_id"], "pages": pages,
+                                "records": record_count, "complete": True, "reported_total": total, "limited_by_sql": False}
     frame = pd.json_normalize(rows, sep="_")
     if int(frame.memory_usage(deep=True).sum()) > 100_000_000:
         raise ValueError("Dataset excede o orçamento de memória; nenhum resultado parcial foi retornado")
@@ -323,6 +338,8 @@ class LiveService:
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.executions: dict[str, dict] = {}
         self.sessions: dict[tuple[str, str], dict] = {}
+        self.snapshot_locks: dict[str, Lock] = {}
+        self.source_locks: dict[tuple[str, str], Lock] = {}
         self.lock = Lock()
 
     def preview(self, user: str, source_id: str, sql: str, reuse: bool = False, parameters: dict | None = None) -> dict:
@@ -335,24 +352,28 @@ class LiveService:
         referenced = {table.name.lower() for table in parse(sql, read="duckdb")[0].find_all(exp.Table)}
         children = child_tables(source)
         requested_children = [child for child in children if child["name"].lower() in referenced]
+        simple_limit = safe_row_limit(sql, datasets, requested_children)
         endpoint_plans = []
         for dataset in datasets:
             op = operations[dataset["operation_id"]]
             paging = dataset["pagination"]["mode"]
             supplied = bound.get(dataset["name"], {})
+            snapshot = Snapshot(self.catalog.root, user, source, dataset, supplied)
+            cached = bool(reuse and snapshot.database_path())
             endpoint_plans.append({
                 "dataset": dataset["name"], "path": op["path"], "pagination": paging,
-                "max_pages": 1 if paging == "none" else MAX_PAGES,
+                "max_pages": 0 if cached else 1 if paging == "none" else MAX_PAGES if simple_limit else MAX_SNAPSHOT_PAGES,
+                "cached": cached, "saved_pages": snapshot.state["pages"] if not cached else 0,
                 "http_parameters": sorted([*supplied.get("path", {}), *supplied.get("query", {})]),
                 "missing_required": [p["name"] for p in op["parameters"] if p["required"] and p["in"] in {"path", "query"}
                                      and p["name"] not in supplied.get(p["in"], {})
                                      and not (paging == "page" and p["name"] in {dataset["pagination"]["page_param"], dataset["pagination"]["size_param"]})
                                      and not (paging == "cursor" and p["name"] == dataset["pagination"]["size_param"])],
             })
+        max_pages = sum(item["max_pages"] for item in endpoint_plans)
         return {"endpoints": endpoint_plans, "child_tables": [child["name"] for child in requested_children],
-                "max_pages": min(sum(item["max_pages"] for item in endpoint_plans), MAX_TOTAL_PAGES),
-                "max_http_attempts": min(sum(item["max_pages"] for item in endpoint_plans), MAX_TOTAL_PAGES) * 3,
-                "reuse_requested": reuse, "limit_pushdown": safe_row_limit(sql, datasets, requested_children) if not reuse else None}
+                "max_pages": max_pages, "max_http_attempts": max_pages * 3,
+                "reuse_requested": reuse, "limit_pushdown": simple_limit if not any(item["cached"] for item in endpoint_plans) else None}
 
     def start(self, user: str, source_id: str, sql: str, reuse: bool = False, parameters: dict | None = None) -> str:
         source = self.catalog.get(user, source_id)
@@ -364,7 +385,9 @@ class LiveService:
         execution_id = uuid4().hex
         item = {"id": execution_id, "user": user, "source_id": source_id, "status": "queued", "cancel": Event(), "result": None, "error": None, "started_at": time.time(), "plan": preview, "progress": None}
         with self.lock:
-            self.executions = {key: value for key, value in self.executions.items() if time.time() - value["started_at"] < SESSION_TTL}
+            self.executions = {key: value for key, value in self.executions.items()
+                               if value["status"] in {"queued", "running"}
+                               or time.time() - value.get("finished_at", value["started_at"]) < SESSION_TTL}
             if sum(1 for value in self.executions.values() if value["status"] in {"queued", "running"}) >= 20 or sum(1 for value in self.executions.values() if value["user"] == user and value["status"] in {"queued", "running"}) >= 2:
                 raise ValueError("Limite de execuções simultâneas atingido")
             self.executions[execution_id] = item
@@ -372,6 +395,9 @@ class LiveService:
         return execution_id
 
     def _run(self, item: dict, source: dict, datasets: list[dict], sql: str, reuse: bool, parameters: dict):
+        if item["plan"]["limit_pushdown"] is None:
+            self._run_snapshots(item, source, datasets, sql, reuse, parameters)
+            return
         deadline = time.monotonic() + MAX_SECONDS
         key = (item["user"], item["source_id"])
         item["status"] = "running"
@@ -450,7 +476,7 @@ class LiveService:
                 rows = json.loads(result_df.to_json(orient="records", date_format="iso", default_handler=str))
                 item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select", "api_ms": api_ms, "sql_ms": sql_ms, "collection": collection, "dataset_columns": dataset_columns, "schema_warnings": schema_warnings, "complete": True}
                 item["status"] = "completed"
-                if reuse and sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) < 100_000_000:
+                if reuse and not any(part.get("limited_by_sql") for part in collection) and sum(int(f.memory_usage(deep=True).sum()) for f in frames.values()) < 100_000_000:
                     with self.lock:
                         self.sessions[key] = {"frames": frames, "fingerprints": fingerprints, "updated": time.time()}
             finally:
@@ -459,6 +485,108 @@ class LiveService:
         except Exception as exc:
             item["status"] = "cancelled" if item["cancel"].is_set() else "failed"
             item["error"] = execution_error(exc)
+        item["finished_at"] = time.time()
+
+    def _run_snapshots(self, item: dict, source: dict, datasets: list[dict], sql: str,
+                       reuse: bool, parameters: dict) -> None:
+        key = (item["user"], item["source_id"])
+        with self.lock:
+            source_lock = self.source_locks.setdefault(key, Lock())
+        with source_lock:
+            self._run_snapshots_locked(item, source, datasets, sql, reuse, parameters)
+
+    def _run_snapshots_locked(self, item: dict, source: dict, datasets: list[dict], sql: str,
+                              reuse: bool, parameters: dict) -> None:
+        item["status"] = "running"
+        started = time.monotonic()
+        deadline = started + MAX_SNAPSHOT_SECONDS
+        collection = []
+        snapshots = {}
+        con = None
+        try:
+            referenced = {table.name.lower() for table in parse(sql, read="duckdb")[0].find_all(exp.Table)}
+            all_children = child_tables(source)
+            for dataset in datasets:
+                name = dataset["name"]
+                children = [child for child in all_children if child["parent_dataset"] == name]
+                snapshot = Snapshot(self.catalog.root, item["user"], source, dataset, parameters.get(name, {}))
+                with self.lock:
+                    snapshot_lock = self.snapshot_locks.setdefault(str(snapshot.folder), Lock())
+                with snapshot_lock:
+                    snapshot.state = snapshot._read_manifest()
+                    database = snapshot.database_path() if reuse else None
+                    if database:
+                        collection.append({"dataset": name, "pages": 0, "records": snapshot.state["records"],
+                                           "complete": True, "reused": True, "snapshot": True})
+                    else:
+                        snapshot.prepare(refresh=not reuse)
+                        resumed_pages = snapshot.state["pages"]
+                        if snapshot.state.get("collection_complete"):
+                            stats = {"dataset": name, "pages": resumed_pages, "records": snapshot.state["records"],
+                                     "complete": True, "resumed": True}
+                        else:
+                            _, stats = extract(
+                                source, dataset, parameters, item["cancel"], deadline,
+                                lambda value: item.update(progress={**value, "phase": "collecting", "resumed": bool(resumed_pages)}), page_sink=lambda rows, checkpoint:
+                                    snapshot.append_page(rows, checkpoint, source, dataset, parameters, children),
+                                resume=snapshot.state, max_pages=MAX_SNAPSHOT_PAGES,
+                            )
+                        item["progress"] = {"dataset": name, "pages": stats["pages"], "records": stats["records"], "phase": "preparing_sql"}
+                        database = snapshot.materialize(source, dataset, children, item["cancel"],
+                                                        lambda connection: item.update(connection=connection))
+                        collection.append({**stats, "snapshot": True, "resumed": bool(resumed_pages)})
+                snapshots[name] = (database, children)
+            api_ms = round((time.monotonic() - started) * 1000)
+            if item["cancel"].is_set():
+                raise ValueError("Execução cancelada")
+            con = duckdb.connect(":memory:", config={"memory_limit": "256MB", "threads": "2"})
+            item["connection"] = con
+            dataset_columns = {}
+            schema_warnings = []
+            for index, dataset in enumerate(datasets):
+                name = dataset["name"]
+                database, children = snapshots[name]
+                alias = f"snapshot_{index}"
+                safe_path = str(database).replace("\\", "/").replace("'", "''")
+                con.execute(f"ATTACH '{safe_path}' AS {quote_ident(alias)} (READ_ONLY)")
+                con.execute(f"CREATE TEMP VIEW {quote_ident(name)} AS SELECT * FROM {quote_ident(alias)}.data")
+                dataset_columns[name] = [{"name": row[0], "type": row[1]} for row in con.execute(f"DESCRIBE {quote_ident(name)}").fetchall()]
+                expected, dynamic = declared_columns(source, dataset)
+                if not dynamic:
+                    unexpected = sorted({column["name"] for column in dataset_columns[name]} - expected - {"_empty"})
+                    if unexpected:
+                        schema_warnings.append(f"{name}: campos não descritos no OpenAPI: {', '.join(unexpected[:8])}")
+                for child in children:
+                    if child["name"].lower() not in referenced:
+                        continue
+                    con.execute(f"CREATE TEMP VIEW {quote_ident(child['name'])} AS SELECT * FROM {quote_ident(alias)}.{quote_ident(child['name'])}")
+                    dataset_columns[child["name"]] = [{"name": row[0], "type": row[1]} for row in con.execute(f"DESCRIBE {quote_ident(child['name'])}").fetchall()]
+            con.execute("SET enable_external_access=false")
+            timer = Timer(max(0.01, min(MAX_SECONDS, deadline - time.monotonic())), con.interrupt)
+            timer.start()
+            try:
+                cursor = con.execute(sql)
+                columns = [column[0] for column in cursor.description]
+                tuples = cursor.fetchmany(MAX_RESULTS + 1)
+            finally:
+                timer.cancel()
+            if len(tuples) > MAX_RESULTS:
+                raise ValueError("Resultado excede 10 mil linhas. A coleta completa foi salva; use LIMIT para exibir uma amostra ou uma agregação para resumir os dados.")
+            result_df = pd.DataFrame(tuples, columns=columns)
+            rows = json.loads(result_df.to_json(orient="records", date_format="iso", default_handler=str))
+            item["result"] = {"columns": columns, "rows": rows, "row_count": len(rows), "type": "select",
+                              "api_ms": api_ms, "sql_ms": round((time.monotonic() - started) * 1000) - api_ms,
+                              "collection": collection, "dataset_columns": dataset_columns,
+                              "schema_warnings": schema_warnings, "complete": True}
+            item["status"] = "completed"
+        except Exception as exc:
+            item["status"] = "cancelled" if item["cancel"].is_set() else "failed"
+            item["error"] = execution_error(exc)
+        finally:
+            item["finished_at"] = time.time()
+            item.pop("connection", None)
+            if con:
+                con.close()
 
     def get(self, user: str, execution_id: str) -> dict | None:
         with self.lock:
@@ -481,3 +609,11 @@ class LiveService:
     def close_session(self, user: str, source_id: str) -> None:
         with self.lock:
             self.sessions.pop((user, source_id), None)
+            source_lock = self.source_locks.setdefault((user, source_id), Lock())
+            for item in self.executions.values():
+                if item["user"] == user and item["source_id"] == source_id and item["status"] in {"queued", "running"}:
+                    item["cancel"].set()
+                    if item.get("connection"):
+                        item["connection"].interrupt()
+        with source_lock:
+            clear_source_snapshots(self.catalog.root, user, source_id)

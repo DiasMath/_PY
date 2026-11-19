@@ -46,7 +46,7 @@ class ExecuteRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "live_sql_version": 2}
+    return {"status": "ok", "live_sql_version": 3}
 
 
 @app.post("/v1/openapi/preview")
@@ -158,8 +158,11 @@ def preview_execution(source_id: str, body: ExecuteRequest, user: str = Depends(
 
 @app.delete("/v1/sources/{source_id}/session")
 def close_session(source_id: str, user: str = Depends(user_header)):
-    service.close_session(user, source_id)
-    return {"status": "closed"}
+    try:
+        service.close_session(user, source_id)
+        return {"status": "closed"}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/v1/executions/{execution_id}")
