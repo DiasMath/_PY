@@ -378,6 +378,68 @@ class LiveApiTests(unittest.TestCase):
             ("https://example.com/clubs/%23ABC/members", {"limit": 2, "after": "next-page"}),
         ])
 
+    def test_existing_wrapped_list_becomes_rows_and_uses_cursor(self):
+        brawler_spec = {"openapi": "3.0.3", "info": {"title": "Brawlers", "version": "1"},
+                        "paths": {"/brawlers": {"get": {
+                            "operationId": "getBrawlers",
+                            "parameters": [
+                                {"name": "after", "in": "query", "schema": {"type": "string"}},
+                                {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+                            ],
+                            "responses": api_response({"type": "object", "properties": {
+                                "items": {"type": "array", "items": {"type": "object", "properties": {
+                                    "id": {"type": "integer"}, "name": {"type": "string"},
+                                    "gadgets": {"type": "array", "items": {"type": "object", "properties": {
+                                        "id": {"type": "integer"},
+                                    }}},
+                                }}},
+                                "paging": {"type": "object", "properties": {"cursors": {"type": "object", "properties": {
+                                    "after": {"type": "string"},
+                                }}}},
+                            }}),
+                        }}}}
+        with patch("core.live_api.catalog.public_https_url", return_value="https://example.com"):
+            created = self.catalog.create("alice", SourceInput(
+                name="Brawlers", base_url="https://example.com", spec=brawler_spec,
+                datasets=[{"name": "brawlers", "operation_id": "getBrawlers", "data_path": None,
+                           "pagination": {"mode": "none"}}],
+            ))
+        self.assertEqual(created["datasets"][0]["data_path"], "items")
+        self.assertEqual(created["datasets"][0]["pagination"]["mode"], "cursor")
+
+        # Sources imported before wrapper inference are upgraded on the next list.
+        legacy = __import__("copy").deepcopy(created)
+        legacy["datasets"][0]["data_path"] = None
+        legacy["datasets"][0]["pagination"]["mode"] = "none"
+        self.catalog._write("alice", created["id"], legacy)
+        mapped, changes = self.catalog.auto_map("alice", created["id"])
+        self.assertEqual(changes["upgraded"], ["brawlers"])
+        self.assertEqual(mapped["datasets"][0]["name"], "brawlers")
+        self.assertEqual(mapped["datasets"][0]["data_path"], "items")
+        self.assertIn("brawlers_gadgets", [item["name"] for item in public_source(mapped)["child_tables"]])
+
+        calls = []
+        def fake_request(adapter, url, params, limiter):
+            calls.append(dict(params))
+            if "after" not in params:
+                return response({"items": [{"id": 1, "name": "A", "gadgets": [{"id": 7}]},
+                                           {"id": 2, "name": "B", "gadgets": []}],
+                                 "paging": {"cursors": {"after": "page-2"}}})
+            return response({"items": [{"id": 3, "name": "C", "gadgets": []}], "paging": {"cursors": {}}})
+        with patch("core.adapters.api_adapter.APISourceAdapter._make_request", fake_request):
+            frame, stats = extract(mapped, mapped["datasets"][0], {}, Event(), time.monotonic() + 5)
+        self.assertEqual(frame["id"].tolist(), [1, 2, 3])
+        self.assertEqual(stats["pages"], 2)
+        self.assertEqual(calls, [{"limit": 100}, {"limit": 100, "after": "page-2"}])
+
+        explicit_root = __import__("copy").deepcopy(mapped)
+        explicit_root["datasets"][0]["data_path"] = "."
+        explicit_root["datasets"][0]["pagination"]["mode"] = "none"
+        self.catalog._write("alice", created["id"], explicit_root)
+        preserved, changes = self.catalog.auto_map("alice", created["id"])
+        self.assertEqual(changes["upgraded"], [])
+        self.assertEqual(preserved["datasets"][0]["data_path"], ".")
+
     def test_documented_array_accepts_items_envelope(self):
         source = self.catalog.get("alice", self.source["id"])
         service = LiveService(self.catalog)

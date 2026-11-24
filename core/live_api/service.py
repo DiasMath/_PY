@@ -196,7 +196,7 @@ def bind_sql_parameters(sql: str, source: dict, datasets: list[dict], supplied: 
 
 
 def at_path(payload: object, path: str | None) -> object:
-    if not path:
+    if not path or path == ".":
         return payload
     current = payload
     for key in path.split("."):

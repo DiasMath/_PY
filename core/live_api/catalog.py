@@ -211,6 +211,37 @@ def operations(spec: dict) -> list[dict]:
     return result
 
 
+def _record_arrays(schema: dict) -> list[str]:
+    properties = schema.get("properties") or {}
+    return [key for key, value in properties.items()
+            if key.lower() in {"items", "data", "results", "records", "content"}
+            and isinstance(value, dict) and value.get("type") == "array"
+            and isinstance(value.get("items"), dict) and value["items"].get("type") == "object"]
+
+
+def _upgrade_wrapped_datasets(ops: list[dict], datasets: list[dict]) -> list[str]:
+    """Complete old mappings that left a documented object-list wrapper at the root.
+
+    A non-null data_path (including '.') is an explicit choice and is preserved.
+    """
+    by_id = {op["operation_id"]: op for op in ops}
+    upgraded = []
+    for dataset in datasets:
+        if dataset.get("data_path") is not None:
+            continue
+        op = by_id.get(dataset["operation_id"])
+        if not op:
+            continue
+        suggested, _ = suggested_datasets([op])
+        if len(suggested) != 1 or not suggested[0].data_path:
+            continue
+        dataset["data_path"] = suggested[0].data_path
+        if dataset["pagination"]["mode"] == "none" and suggested[0].pagination.mode != "none":
+            dataset["pagination"] = suggested[0].pagination.model_dump()
+        upgraded.append(dataset["name"])
+    return upgraded
+
+
 def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> tuple[list[Dataset], list[dict]]:
     """Map GETs whose JSON response and paging are documented enough.
 
@@ -236,7 +267,7 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
         elif not op["path"].startswith("/") or any(part == ".." for part in op["path"].split("/")):
             reason = "Caminho GET inválido"
         properties = schema.get("properties") or {}
-        arrays = [key for key, value in properties.items() if key.lower() in {"items", "data", "results", "records", "content"} and isinstance(value, dict) and value.get("type") == "array"]
+        arrays = _record_arrays(schema)
         paging_params = {p["name"].lower(): p for p in op["parameters"] if p.get("in") == "query" and p.get("name")}
         page_key = next((key for key in ("page", "page_number", "page_num") if key in paging_params), None)
         size_key = next((key for key in ("limit", "page_size", "per_page", "size") if key in paging_params), None)
@@ -352,6 +383,7 @@ class Catalog:
         if record["auth"].get("key_value"):
             record["auth"]["key_ciphertext"] = _cipher().encrypt(record["auth"].pop("key_value").encode()).decode()
         record.update({"id": uuid4().hex, "operations": ops})
+        _upgrade_wrapped_datasets(ops, record["datasets"])
         automatic, _ = suggested_datasets(ops, record["datasets"])
         record["datasets"].extend(item.model_dump() for item in automatic)
         folder = self._folder(user)
@@ -411,6 +443,7 @@ class Catalog:
         if any(item["name"].lower() == dataset.name.lower() for item in current["datasets"]):
             raise ValueError("Nome SQL já utilizado")
         current["datasets"].append(dataset.model_dump())
+        _upgrade_wrapped_datasets(current["operations"], current["datasets"])
         path = self._folder(user) / f"{source_id}.json"
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
@@ -426,14 +459,15 @@ class Catalog:
             metadata_changed = current["operations"] != refreshed_operations
             if metadata_changed:
                 current["operations"] = refreshed_operations
+            upgraded = _upgrade_wrapped_datasets(current["operations"], current["datasets"])
             selected, skipped = suggested_datasets(current["operations"], current["datasets"])
-            if selected or metadata_changed:
+            if selected or metadata_changed or upgraded:
                 current["datasets"].extend(item.model_dump() for item in selected)
                 path = self._folder(user) / f"{source_id}.json"
                 temp = path.with_suffix(".tmp")
                 temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
                 temp.replace(path)
-            return current, {"added": [item.name for item in selected], "skipped": skipped}
+            return current, {"added": [item.name for item in selected], "upgraded": upgraded, "skipped": skipped}
 
     def sync(self, user: str, source_id: str, spec: dict, spec_url: str | None = None) -> tuple[dict, dict]:
         current = self.get(user, source_id)
@@ -454,6 +488,7 @@ class Catalog:
             public_https_url(spec_url)
             current["spec_url"] = spec_url
         current["operations"] = new_ops
+        _upgrade_wrapped_datasets(new_ops, current["datasets"])
         automatic, _ = suggested_datasets(new_ops, current["datasets"])
         current["datasets"].extend(item.model_dump() for item in automatic)
         path = self._folder(user) / f"{source_id}.json"
