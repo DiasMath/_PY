@@ -13,6 +13,7 @@ from urllib.parse import quote
 import duckdb
 import pandas as pd
 import requests
+from cryptography.fernet import InvalidToken
 from sqlglot import exp, parse
 
 from core.adapters.api_adapter import APISourceAdapter
@@ -34,15 +35,28 @@ MAX_SNAPSHOT_PAGES = int(os.getenv("LIVE_API_MAX_SNAPSHOT_PAGES", "100000"))
 
 
 def execution_error(exc: Exception) -> str:
+    if isinstance(exc, InvalidToken):
+        return "A chave desta conexão não pode ser lida com a chave interna atual. Edite a conexão e informe uma nova API Key."
     if isinstance(exc, ValueError):
         return str(exc)
     if isinstance(exc, ConfigurationError) and "API Key" in str(exc):
         return "API Key não configurada no backend. Confira a conexão e a variável de ambiente informada."
-    if isinstance(exc, DataExtractionError) and isinstance(exc.__cause__, requests.HTTPError):
-        response = exc.__cause__.response
-        if response is not None and response.status_code in {401, 403}:
-            return (f"A API recusou a autenticação (HTTP {response.status_code}). "
-                    "Confira a chave, o nome do header e o prefixo configurados.")
+    if isinstance(exc, DataExtractionError) and isinstance(exc.__cause__, requests.RequestException):
+        cause = exc.__cause__
+        response = cause.response if isinstance(cause, requests.HTTPError) else None
+        if response is not None:
+            status = response.status_code
+            if status in {401, 403}:
+                return (f"A API recusou a autenticação (HTTP {status}). "
+                        "Confira a chave, o nome do header e o prefixo configurados.")
+            if status == 404:
+                return "A rota da API não foi encontrada (HTTP 404). Confira a URL base e sincronize a OpenAPI."
+            if status == 429:
+                return "A API limitou as requisições (HTTP 429). Aguarde e execute novamente."
+            if 500 <= status < 600:
+                return f"A API externa falhou (HTTP {status}). Tente novamente quando o serviço estiver disponível."
+            return f"A API externa recusou a requisição (HTTP {status}). Confira os parâmetros do endpoint."
+        return "Falha de rede ao consultar a API externa. Confira a URL e a conectividade do serviço."
     if isinstance(exc, duckdb.BinderException):
         match = re.search(r'Referenced column "([^"\n]{1,128})" not found', str(exc))
         if match:

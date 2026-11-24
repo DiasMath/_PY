@@ -6,9 +6,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import requests
+from cryptography.fernet import InvalidToken
 
 from core.live_api.catalog import Catalog, SourceInput, SourceUpdate, api_key_value, public_source, operations, parse_spec, public_https_url, suggested_datasets, fetch_spec
-from core.live_api.service import LiveService, bind_sql_parameters, extract, plan
+from core.live_api.service import LiveService, bind_sql_parameters, extract, execution_error, plan
+from core.errors.exceptions import DataExtractionError
 from core.adapters.api_adapter import APISourceAdapter
 from core.live_api.http import get as pinned_https_get
 from core.live_api.snapshots import Snapshot, prune_source_snapshots, source_folder
@@ -39,6 +41,25 @@ def response(payload):
 
 
 class LiveApiTests(unittest.TestCase):
+    def test_saved_key_decryption_failure_explains_recovery(self):
+        message = execution_error(InvalidToken())
+        self.assertIn("Edite a conexão", message)
+        self.assertIn("API Key", message)
+
+    def test_upstream_http_errors_are_actionable_without_response_body(self):
+        cases = {404: "URL base", 429: "limitou", 500: "HTTP 500"}
+        for status, expected in cases.items():
+            with self.subTest(status=status):
+                upstream = requests.Response()
+                upstream.status_code = status
+                upstream._content = b"sensitive-upstream-body"
+                try:
+                    raise DataExtractionError("retry exhausted") from requests.HTTPError(response=upstream)
+                except DataExtractionError as exc:
+                    message = execution_error(exc)
+                self.assertIn(expected, message)
+                self.assertNotIn("sensitive-upstream-body", message)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.catalog = Catalog(Path(self.temp.name))
