@@ -12,6 +12,7 @@ from core.live_api.catalog import Catalog, SourceInput, SourceUpdate, api_key_va
 from core.live_api.service import LiveService, bind_sql_parameters, extract, execution_error, plan
 from core.errors.exceptions import DataExtractionError
 from core.adapters.api_adapter import APISourceAdapter
+from core.auth.client_credentials_client import ClientCredentialsClient
 from core.live_api.http import get as pinned_https_get
 from core.live_api.snapshots import Snapshot, prune_source_snapshots, source_folder
 from threading import Event
@@ -701,6 +702,18 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(len(frame), 1)
         self.assertEqual(token_post.call_count, 1)
         self.assertEqual(calls, ["Bearer fixture-token"])
+
+    def test_short_lived_oauth_token_is_reused_within_its_validity(self):
+        posts = []
+
+        def post(url, **kwargs):
+            posts.append((url, kwargs))
+            return response({"access_token": "short-token", "expires_in": 60})
+
+        client = ClientCredentialsClient("https://login.example.com/token", "client", "secret", "read", http_post=post)
+        self.assertEqual(client.ensure_access_token(), "short-token")
+        self.assertEqual(client.ensure_access_token(), "short-token")
+        self.assertEqual(len(posts), 1)
 
     def test_expired_snapshot_is_pruned(self):
         import os

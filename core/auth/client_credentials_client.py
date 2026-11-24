@@ -122,8 +122,9 @@ class ClientCredentialsClient(BaseAuthClient):
 
         expires_in = int(data.get("expires_in", 3600))
         self._token_cache = access_token
-        # Aplica o buffer de segurança já no cálculo do cache
-        self._token_expiry = now + timedelta(seconds=max(expires_in - self.expiry_buffer, 0))
+        # Mantenha uma margem proporcional quando o token dura menos que o buffer padrão.
+        refresh_margin = min(max(self.expiry_buffer, 0), max(expires_in // 10, 1))
+        self._token_expiry = now + timedelta(seconds=max(expires_in - refresh_margin, 0))
 
         log.info(f"✅ Token obtido. Expira em ~{expires_in // 60} minutos.")
         return access_token
