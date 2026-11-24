@@ -25,10 +25,10 @@ def public_address(url: str) -> tuple[str, int, str]:
     return parsed.hostname, port, addresses[0][4][0]
 
 
-def _request(method: str, url: str, *, headers=None, params=None, data=None,
+def _request(method: str, url: str, *, headers=None, params=None, data=None, auth=None,
              timeout=10, max_bytes=8_000_000) -> requests.Response:
     host, port, address = public_address(url)
-    prepared = requests.Request(method, url, headers=headers, params=params, data=data).prepare()
+    prepared = requests.Request(method, url, headers=headers, params=params, data=data, auth=auth).prepare()
     parsed = urlsplit(prepared.url)
     if parsed.hostname != host or (parsed.port or 443) != port:
         raise ValueError("Destino da requisição inválido")
@@ -71,5 +71,5 @@ def get(url: str, *, headers=None, params=None, timeout=10, max_bytes=8_000_000)
     return _request("GET", url, headers=headers, params=params, timeout=timeout, max_bytes=max_bytes)
 
 
-def post(url: str, *, data=None, headers=None, timeout=10, max_bytes=1_000_000) -> requests.Response:
-    return _request("POST", url, headers=headers, data=data, timeout=timeout, max_bytes=max_bytes)
+def post(url: str, *, data=None, headers=None, auth=None, timeout=10, max_bytes=1_000_000) -> requests.Response:
+    return _request("POST", url, headers=headers, data=data, auth=auth, timeout=timeout, max_bytes=max_bytes)

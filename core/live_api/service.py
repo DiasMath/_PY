@@ -17,9 +17,10 @@ from cryptography.fernet import InvalidToken
 from sqlglot import exp, parse
 
 from core.adapters.api_adapter import APISourceAdapter
-from core.errors.exceptions import ConfigurationError, DataExtractionError
+from core.errors.exceptions import AuthenticationError, ConfigurationError, DataExtractionError
 from core.live_api.catalog import Catalog, api_key_value, validate_auth_envs
 from core.live_api.http import get as pinned_https_get, post as pinned_https_post, public_address
+from core.live_api.tenant_oauth import tenant_oauth_client
 from core.auth.client_credentials_client import ClientCredentialsClient
 from core.live_api.children import child_frame, child_tables, declared_columns
 from core.live_api.snapshots import Snapshot, clear_source_snapshots, prune_source_snapshots, quote_ident
@@ -37,6 +38,8 @@ MAX_SNAPSHOT_PAGES = int(os.getenv("LIVE_API_MAX_SNAPSHOT_PAGES", "100000"))
 def execution_error(exc: Exception) -> str:
     if isinstance(exc, InvalidToken):
         return "A chave desta conexão não pode ser lida com a chave interna atual. Edite a conexão e informe uma nova API Key."
+    if isinstance(exc, AuthenticationError):
+        return "Falha na autenticação OAuth2. Confira as credenciais do tenant ou reautorize a conexão."
     if isinstance(exc, ValueError):
         return str(exc)
     if isinstance(exc, ConfigurationError) and "API Key" in str(exc):
@@ -239,9 +242,7 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         raise ValueError("Rota possui parâmetros não preenchidos")
     auth = source["auth"]
     validate_auth_envs(auth)
-    if auth.get("kind") == "oauth2_generic":
-        raise ValueError("OAuth2 Authorization Code ainda não está disponível no Live SQL")
-    adapter_auth = {"kind": "none"} if auth.get("kind") == "oauth2_client_credentials" else auth
+    adapter_auth = {"kind": "none"} if auth.get("kind") in {"oauth2_client_credentials", "oauth2_generic"} else auth
     adapter = APISourceAdapter(endpoint=path, base_url=source["base_url"], auth=adapter_auth,
                                api_key_value=api_key_value(auth),
                                requests_per_minute=int(source.get("requests_per_minute", 60)),
@@ -260,6 +261,8 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
             client_secret=values["client_secret_env"],
             scope=os.environ.get(auth.get("scope_env", ""), ""), http_post=pinned_https_post,
         )
+    elif auth.get("kind") == "oauth2_generic":
+        adapter._auth_client = tenant_oauth_client(source["tenant_id"], source["base_url"])
     adapter._timeout = 10
     adapter._max_retries = min(adapter._max_retries, 3)
     rows = []

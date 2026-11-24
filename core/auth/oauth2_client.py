@@ -36,7 +36,8 @@ class OAuth2Client(BaseAuthClient):
         client_secret: str,
         redirect_uri: str,
         scope: str = "",
-        cache_path: Path = Path(".secrets/tokens.json")
+        cache_path: Path = Path(".secrets/tokens.json"),
+        http_post=None,
     ):
         self.token_url = token_url
         self.client_id = client_id
@@ -44,6 +45,7 @@ class OAuth2Client(BaseAuthClient):
         self.redirect_uri = redirect_uri
         self.scope = scope
         self.cache_path = Path(cache_path)
+        self._http_post = http_post
         
         # Buffer de segurança: Renova o token se faltar menos de X segundos para expirar
         # 300 segundos = 5 minutos.
@@ -231,7 +233,7 @@ class OAuth2Client(BaseAuthClient):
         auth = requests.auth.HTTPBasicAuth(self.client_id, self.client_secret)
         
         try:
-            response = requests.post(self.token_url, data=payload, auth=auth, timeout=15)
+            response = (self._http_post or requests.post)(self.token_url, data=payload, auth=auth, timeout=15)
 
             if response.status_code in [400, 401]:
                 try:
@@ -282,7 +284,7 @@ class OAuth2Client(BaseAuthClient):
         auth = requests.auth.HTTPBasicAuth(self.client_id, self.client_secret)
         
         try:
-            response = requests.post(self.token_url, data=payload, auth=auth, timeout=15)
+            response = (self._http_post or requests.post)(self.token_url, data=payload, auth=auth, timeout=15)
             response.raise_for_status()
             
             data = response.json()

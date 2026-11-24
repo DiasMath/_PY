@@ -13,6 +13,7 @@ from core.live_api.service import LiveService, bind_sql_parameters, extract, exe
 from core.errors.exceptions import DataExtractionError
 from core.adapters.api_adapter import APISourceAdapter
 from core.auth.client_credentials_client import ClientCredentialsClient
+from core.auth.oauth2_client import OAuth2Client
 from core.live_api.http import get as pinned_https_get
 from core.live_api.snapshots import Snapshot, prune_source_snapshots, source_folder
 from threading import Event
@@ -715,6 +716,110 @@ class LiveApiTests(unittest.TestCase):
         self.assertEqual(client.ensure_access_token(), "short-token")
         self.assertEqual(len(posts), 1)
 
+    def test_tenant_oauth_refreshes_token_and_queries_with_bearer(self):
+        import copy
+        import json
+        root = Path(self.temp.name)
+        config = root / "tenants" / "LOJAJUNTOS" / "config"
+        config.mkdir(parents=True)
+        (config / ".env").write_text(
+            "API_BASE_URL=https://example.com/\n"
+            "OAUTH_CLIENT_ID=fixture-client\nOAUTH_CLIENT_SECRET=fixture-secret\n"
+            "OAUTH_TOKEN_URL=https://login.example.com/token\n"
+            "OAUTH_REDIRECT_URI=https://example.com/callback\n",
+            encoding="utf-8",
+        )
+        cache = root / ".secrets" / "oauth2_tokens_fixture-client.json"
+        cache.parent.mkdir()
+        cache.write_text(json.dumps({"access_token": "expired", "refresh_token": "refresh-me", "expires_at": 0}))
+        source = copy.deepcopy(self.source)
+        source["tenant_id"] = "LOJAJUNTOS"
+        source["auth"] = {"kind": "oauth2_generic"}
+        headers = []
+
+        def api_get(url, **kwargs):
+            headers.append(kwargs["headers"]["Authorization"])
+            return response([{"group": "a"}])
+
+        with patch("core.live_api.tenant_oauth.ROOT_DIR", root), \
+             patch("core.live_api.tenant_oauth.public_address", return_value=("login.example.com", 443, "93.184.215.14")), \
+             patch("core.live_api.tenant_oauth.pinned_https_post", return_value=response(
+                 {"access_token": "new-token", "refresh_token": "new-refresh", "expires_in": 3600}
+             )) as token_post, \
+             patch("core.live_api.service._safe_http_get", side_effect=api_get):
+            frame, _ = extract(source, source["datasets"][1], {}, Event(), time.monotonic() + 5)
+        self.assertEqual(len(frame), 1)
+        self.assertEqual(headers, ["Bearer new-token"])
+        self.assertEqual(token_post.call_count, 1)
+        self.assertEqual(token_post.call_args.kwargs["data"]["grant_type"], "refresh_token")
+        self.assertIsInstance(token_post.call_args.kwargs["auth"], requests.auth.HTTPBasicAuth)
+        self.assertEqual(json.loads(cache.read_text())["refresh_token"], "new-refresh")
+
+    def test_existing_oauth_client_still_uses_default_post(self):
+        import json
+        cache = Path(self.temp.name) / "tokens.json"
+        cache.write_text(json.dumps({"access_token": "expired", "refresh_token": "refresh-me", "expires_at": 0}))
+        client = OAuth2Client("https://login.example.com/token", "client", "secret", "redirect", cache_path=cache)
+        with patch("core.auth.oauth2_client.requests.post", return_value=response(
+            {"access_token": "new-token", "refresh_token": "new-refresh", "expires_in": 3600}
+        )) as post:
+            self.assertEqual(client.ensure_access_token(), "new-token")
+        self.assertEqual(post.call_count, 1)
+
+    def test_tenant_oauth_rejects_other_api_base(self):
+        from core.live_api.tenant_oauth import tenant_oauth_settings
+        root = Path(self.temp.name)
+        config = root / "tenants" / "LOJAJUNTOS" / "config"
+        config.mkdir(parents=True)
+        (config / ".env").write_text("API_BASE_URL=https://api.bling.com.br/Api/v3/\n")
+        with patch("core.live_api.tenant_oauth.ROOT_DIR", root):
+            with self.assertRaisesRegex(ValueError, "deve coincidir"):
+                tenant_oauth_settings("LOJAJUNTOS", "https://other.example.com")
+
+    def test_portuguese_page_parameters_are_mapped_automatically(self):
+        spec = {
+            "openapi": "3.0.3", "info": {"title": "Paginada", "version": "1"},
+            "paths": {"/produtos": {"get": {
+                "operationId": "listarProdutos",
+                "parameters": [
+                    {"name": "pagina", "in": "query", "schema": {"type": "integer"}},
+                    {"name": "limite", "in": "query", "schema": {"type": "integer"}},
+                ],
+                "responses": api_response({"type": "object", "properties": {
+                    "data": {"type": "array", "items": {"type": "object", "properties": {
+                        "id": {"type": "integer"}}}},
+                }}),
+            }}},
+        }
+        mapped, skipped = suggested_datasets(operations(spec))
+        self.assertFalse(skipped)
+        self.assertEqual(len(mapped), 1)
+        self.assertEqual(mapped[0].data_path, "data")
+        self.assertEqual(mapped[0].pagination.mode, "page")
+        self.assertEqual(mapped[0].pagination.page_param, "pagina")
+        self.assertEqual(mapped[0].pagination.size_param, "limite")
+
+    def test_allof_records_are_mapped_and_documented(self):
+        from core.live_api.children import declared_columns
+        spec = {
+            "openapi": "3.0.3", "info": {"title": "Composto", "version": "1"},
+            "paths": {"/pedidos": {"get": {
+                "operationId": "listarPedidos",
+                "responses": api_response({"type": "object", "properties": {
+                    "data": {"type": "array", "items": {"allOf": [
+                        {"type": "object", "properties": {
+                            "id": {"type": "integer"}, "numero": {"type": "string"}}}
+                    ]}},
+                }}),
+            }}},
+        }
+        ops = operations(spec)
+        mapped, skipped = suggested_datasets(ops)
+        self.assertFalse(skipped)
+        self.assertEqual(mapped[0].data_path, "data")
+        columns, _ = declared_columns({"operations": ops}, mapped[0].model_dump())
+        self.assertEqual(columns, {"id", "numero"})
+
     def test_expired_snapshot_is_pruned(self):
         import os
         import json
@@ -809,6 +914,22 @@ class LiveApiTests(unittest.TestCase):
         with patch("core.live_api.catalog.pinned_https_get", return_value=missing):
             with self.assertRaisesRegex(ValueError, "HTTP 404.*OpenAPI"):
                 fetch_spec("https://example.com/api/v3")
+
+    def test_bling_reference_page_resolves_current_openapi_asset(self):
+        def content_response(body):
+            result = requests.Response()
+            result.status_code = 200
+            result._content = body.encode("utf-8")
+            return result
+
+        html = content_response('<script src="/build/assets/reference-current123.js"></script>')
+        script = content_response('new URL("/build/assets/openapi-current456.json", import.meta.url)')
+        spec = content_response(__import__("json").dumps(SPEC))
+        with patch("core.live_api.catalog.pinned_https_get", side_effect=[html, script, spec]) as get:
+            parsed = fetch_spec("https://developer.bling.com.br/referencia")
+        self.assertEqual(parsed["info"]["title"], "Fixture")
+        self.assertEqual(get.call_args_list[-1].args[0],
+                         "https://developer.bling.com.br/build/assets/openapi-current456.json")
 
     def test_path_pagination_and_complete_failure(self):
         calls = []

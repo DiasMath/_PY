@@ -39,7 +39,7 @@ def validate_auth_envs(auth: dict) -> None:
 def _reject_external_refs(value: object) -> None:
     """Bound reference expansion before jsonref materializes the document."""
     root = value
-    budget = [50_000]
+    budget = [200_000]
 
     def walk(node: object, depth: int, ancestors: frozenset[int], refs: frozenset[str]) -> None:
         budget[0] -= 1
@@ -91,6 +91,23 @@ def fetch_spec(url: str) -> dict:
     response = pinned_https_get(url, timeout=10, max_bytes=2_000_000)
     if not response.ok:
         raise ValueError(f"A URL da documentação retornou HTTP {response.status_code}. Informe o arquivo OpenAPI JSON/YAML, não apenas a URL base da API")
+    parsed = urlparse(url)
+    if parsed.hostname == "developer.bling.com.br" and parsed.path.rstrip("/") == "/referencia":
+        html = response.content.decode("utf-8")
+        script = re.search(r"/build/assets/reference-[A-Za-z0-9_-]+\.js", html)
+        if not script:
+            raise ValueError("Não foi possível localizar o OpenAPI na referência do Bling")
+        origin = "https://developer.bling.com.br"
+        script_response = pinned_https_get(origin + script.group(), timeout=10, max_bytes=500_000)
+        if not script_response.ok:
+            raise ValueError("Não foi possível carregar a referência OpenAPI do Bling")
+        spec_path = re.search(r"/build/assets/openapi-[A-Za-z0-9_-]+\.json",
+                              script_response.content.decode("utf-8"))
+        if not spec_path:
+            raise ValueError("Não foi possível localizar o arquivo OpenAPI do Bling")
+        response = pinned_https_get(origin + spec_path.group(), timeout=10, max_bytes=2_000_000)
+        if not response.ok:
+            raise ValueError("Não foi possível carregar o arquivo OpenAPI do Bling")
     return parse_spec(response.content.decode("utf-8"))
 
 
@@ -216,7 +233,10 @@ def _record_arrays(schema: dict) -> list[str]:
     return [key for key, value in properties.items()
             if key.lower() in {"items", "data", "results", "records", "content"}
             and isinstance(value, dict) and value.get("type") == "array"
-            and isinstance(value.get("items"), dict) and value["items"].get("type") == "object"]
+            and isinstance(value.get("items"), dict)
+            and (value["items"].get("type") == "object"
+                 or any(isinstance(part, dict) and part.get("type") == "object"
+                        for part in value["items"].get("allOf", [])))]
 
 
 def _upgrade_wrapped_datasets(ops: list[dict], datasets: list[dict]) -> list[str]:
@@ -269,8 +289,8 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
         properties = schema.get("properties") or {}
         arrays = _record_arrays(schema)
         paging_params = {p["name"].lower(): p for p in op["parameters"] if p.get("in") == "query" and p.get("name")}
-        page_key = next((key for key in ("page", "page_number", "page_num") if key in paging_params), None)
-        size_key = next((key for key in ("limit", "page_size", "per_page", "size") if key in paging_params), None)
+        page_key = next((key for key in ("page", "page_number", "page_num", "pagina") if key in paging_params), None)
+        size_key = next((key for key in ("limit", "page_size", "per_page", "size", "limite") if key in paging_params), None)
         pagination = Pagination(mode="none")
         cursor_key = "after" if "after" in paging_params else None
         paging_schema = properties.get("paging") or {}
@@ -374,7 +394,10 @@ class Catalog:
         if source.auth.get("kind") == "oauth2_client_credentials" and not all(source.auth.get(field) for field in ("client_id_env", "client_secret_env", "token_url_env")):
             raise ValueError("Informe variáveis de Client ID, Client Secret e Token URL para OAuth2")
         if source.auth.get("kind") == "oauth2_generic":
-            raise ValueError("OAuth2 Authorization Code ainda não está disponível no Live SQL")
+            if set(source.auth) != {"kind"}:
+                raise ValueError("OAuth2 do tenant utiliza apenas a configuração já salva no backend")
+            from core.live_api.tenant_oauth import tenant_oauth_settings
+            tenant_oauth_settings(source.tenant_id, source.base_url)
         if source.auth.get("header_name") and not re.fullmatch(r"[A-Za-z0-9-]+", source.auth["header_name"]):
             raise ValueError("Nome do header inválido")
         if source.auth.get("key_prefix", "") not in {"", "Bearer ", "Token "}:

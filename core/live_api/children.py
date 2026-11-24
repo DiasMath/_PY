@@ -5,15 +5,27 @@ import re
 import pandas as pd
 
 
+def _combined_schema(node: dict, depth: int = 0) -> dict:
+    if not isinstance(node, dict) or depth > 8:
+        return {}
+    properties = dict(node.get("properties") or {})
+    for part in node.get("allOf") or []:
+        combined = _combined_schema(part, depth + 1)
+        properties.update(combined.get("properties") or {})
+    return {**node, "type": node.get("type") or ("object" if properties else None), "properties": properties}
+
+
 def _records_schema(schema: dict, data_path: str | None) -> dict:
     node = schema
     for part in (data_path or "").split("."):
         if not part:
             continue
+        node = _combined_schema(node)
         if node.get("type") == "array":
             node = node.get("items") or {}
         node = (node.get("properties") or {}).get(part) or {}
-    return (node.get("items") or {}) if node.get("type") == "array" else node
+    node = _combined_schema(node)
+    return _combined_schema(node.get("items") or {}) if node.get("type") == "array" else node
 
 
 def child_tables(source: dict) -> list[dict]:
@@ -28,7 +40,7 @@ def child_tables(source: dict) -> list[dict]:
         for field, definition in (record.get("properties") or {}).items():
             if not isinstance(definition, dict) or definition.get("type") != "array":
                 continue
-            item = definition.get("items") or {}
+            item = _combined_schema(definition.get("items") or {})
             if item.get("type") != "object":
                 continue
             slug = re.sub(r"[^A-Za-z0-9_]", "_", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field)).strip("_").lower()
@@ -63,6 +75,7 @@ def declared_columns(source: dict, dataset: dict) -> tuple[set[str], bool]:
     result: set[str] = set()
 
     def visit(node: dict, prefix: str) -> None:
+        node = _combined_schema(node)
         properties = node.get("properties") or {}
         if node.get("type") == "object" and properties:
             for name, value in properties.items():
