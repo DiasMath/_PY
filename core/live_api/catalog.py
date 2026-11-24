@@ -14,7 +14,7 @@ import jsonref
 import yaml
 from pydantic import BaseModel, Field, model_validator
 from cryptography.fernet import Fernet
-from core.live_api.children import child_tables
+from core.live_api.children import _combined_schema, child_tables
 from core.live_api.http import get as pinned_https_get, public_address
 
 
@@ -229,14 +229,12 @@ def operations(spec: dict) -> list[dict]:
 
 
 def _record_arrays(schema: dict) -> list[str]:
-    properties = schema.get("properties") or {}
+    properties = _combined_schema(schema).get("properties") or {}
     return [key for key, value in properties.items()
             if key.lower() in {"items", "data", "results", "records", "content"}
             and isinstance(value, dict) and value.get("type") == "array"
             and isinstance(value.get("items"), dict)
-            and (value["items"].get("type") == "object"
-                 or any(isinstance(part, dict) and part.get("type") == "object"
-                        for part in value["items"].get("allOf", [])))]
+            and _combined_schema(value["items"]).get("type") == "object"]
 
 
 def _upgrade_wrapped_datasets(ops: list[dict], datasets: list[dict]) -> list[str]:
@@ -276,7 +274,7 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
         if op["method"] != "GET" or op["operation_id"] in mapped_ids:
             continue
         reason = None
-        schema = op.get("response_schema") or {}
+        schema = _combined_schema(op.get("response_schema") or {})
         if schema.get("type") not in {"array", "object"}:
             reason = "Resposta JSON não documentada como objeto ou lista"
         elif any(p.get("required") and p.get("in") in {"path", "query"} and

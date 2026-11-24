@@ -231,6 +231,28 @@ class LiveApiTests(unittest.TestCase):
         _, again = self.catalog.auto_map("alice", source["id"])
         self.assertEqual(again["added"], [])
 
+    def test_auto_map_paginated_records_with_nested_allof(self):
+        spec = __import__("copy").deepcopy(SPEC)
+        spec["paths"]["/invoices"] = {"get": {
+            "operationId": "listInvoices",
+            "parameters": [
+                {"name": "pagina", "in": "query", "schema": {"type": "integer"}},
+                {"name": "limite", "in": "query", "schema": {"type": "integer"}},
+            ],
+            "responses": api_response({"type": "object", "properties": {
+                "data": {"type": "array", "items": {"allOf": [{"allOf": [
+                    {"type": "object", "properties": {"id": {"type": "integer"}}},
+                ]}]}}
+            }}),
+        }}
+        dataset = next(item for item in suggested_datasets(operations(spec))[0]
+                       if item.operation_id == "listInvoices")
+        self.assertEqual(dataset.name, "invoices")
+        self.assertEqual(dataset.data_path, "data")
+        self.assertEqual(dataset.pagination.mode, "page")
+        self.assertEqual((dataset.pagination.page_param, dataset.pagination.size_param),
+                         ("pagina", "limite"))
+
     def test_source_list_upgrades_parameter_metadata_from_saved_spec(self):
         path = self.catalog._folder("alice") / f"{self.source['id']}.json"
         stale = self.catalog.get("alice", self.source["id"])
