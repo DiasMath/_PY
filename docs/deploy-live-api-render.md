@@ -14,7 +14,7 @@ do Portal. Os jobs ETL existentes não são iniciados por esse serviço.
   novo deploy. O plano gratuito serve para validar a ponte e fazer testes,
   não para guardar configurações de uso contínuo.
 - O serviço usa uma instância e um worker, pois as execuções em andamento são
-  mantidas em memória. Para caber nos 512 MB, o Blueprint limita cada extração
+  mantidas em memória. Para caber nos 512 MB, a configuração limita cada extração
   simples a 5.000 registros e cada resposta SQL a 1.000 linhas.
 - O plano Free não oferece shell nem transferência de arquivos para o serviço.
   O fluxo OAuth de tenant, que depende de arquivos de configuração e token,
@@ -29,15 +29,27 @@ do Portal. Os jobs ETL existentes não são iniciados por esse serviço.
 
 ## Render
 
-1. Conecte o repositório `DiasMath/_PY` e a branch `main` à Render.
-2. Crie um Blueprint a partir de `render.yaml` e confirme que o plano exibido é
-   **Free**, sem disco ou recurso pago. O serviço usa Python 3.13, instala
-   `requirements-live.txt` e executa Uvicorn em `0.0.0.0:$PORT`.
-3. Informe `LIVE_API_INTERNAL_KEY` no campo protegido solicitado pelo
-   Blueprint. O arquivo usa diretórios temporários sob `/tmp/datamat-live-api`.
-4. Aguarde o estado **Live**. Abra `https://<servico>.onrender.com/health` e
-   confirme `{"status":"ok","live_sql_version":3}`.
-5. Uma chamada a `/v1/sources` sem os cabeçalhos internos deve retornar 403.
+O serviço `datamat-live-api` foi criado manualmente a partir da URL pública de
+`DiasMath/_PY`, branch `main`, no plano **Free**. Não foi instalado um Blueprint:
+`render.yaml` permanece como referência versionada para a configuração. Isso
+evita que uma mudança futura no arquivo altere automaticamente o plano do
+serviço. A integração GitHub não foi ampliada para o repositório `_PY`.
+
+- Runtime: Python 3, versão 3.13 definida por `.python-version`.
+- Build: `pip install -r requirements-live.txt`.
+- Start: `uvicorn core.live_api.app:app --host 0.0.0.0 --port $PORT --workers 1`.
+- Health Check Path: `/health`.
+- Variáveis: `LIVE_API_INTERNAL_KEY` (segredo), `LIVE_API_CATALOG_DIR` =
+  `/tmp/datamat-live-api/catalog`, `LIVE_API_TENANTS_DIR` =
+  `/tmp/datamat-live-api/tenants`, `LIVE_API_SECRETS_DIR` =
+  `/tmp/datamat-live-api/secrets`, `LIVE_API_EXECUTION_WORKERS` = `1`,
+  `LIVE_API_MAX_RECORDS` = `5000` e `LIVE_API_MAX_RESULTS` = `1000`.
+- Auto-Deploy: Off. Para publicar um novo commit de `main`, abra o serviço na
+  Render e use **Manual Deploy** após revisar o commit.
+
+O serviço está em `https://datamat-live-api.onrender.com`. `/health` respondeu
+`{"status":"ok","live_sql_version":3}` e `/v1/sources` sem os cabeçalhos
+internos recusou acesso. Confira novamente após cada deploy manual.
 
 O endereço `/health` é público para monitoramento. As rotas `/v1/*` exigem
 `X-Live-API-Key` e `X-Live-User`. Não exponha a chave interna no navegador.
@@ -46,11 +58,12 @@ O endereço `/health` é público para monitoramento. As rotas `/v1/*` exigem
 
 No projeto do Portal, configure as variáveis de ambiente **Production**:
 
-- `LIVE_API_URL=https://<servico>.onrender.com` (sem barra final)
+- `LIVE_API_URL=https://datamat-live-api.onrender.com` (sem barra final)
 - `LIVE_API_INTERNAL_KEY` com o mesmo valor configurado na Render
 
-Faça um novo deploy de `prod` depois de salvar as variáveis. Elas são usadas
-somente pelas rotas servidoras do Next.js; não use o prefixo `NEXT_PUBLIC_`.
+As duas variáveis foram salvas como **Secret** em **Production** e aplicadas por
+um novo deploy de `prod`. Elas são usadas somente pelas rotas servidoras do
+Next.js; não use o prefixo `NEXT_PUBLIC_`.
 
 ## Dados e credenciais locais
 
@@ -77,5 +90,8 @@ precisam permitir o IP de saída da Render antes do teste de produção.
 4. Teste uma conexão com chave. Após uma suspensão, confirme que o catálogo
    temporário foi apagado e importe a conexão novamente.
 
-O primeiro teste em produção deve usar uma API pública. Isso separa problemas
-de comunicação Portal–Render dos problemas de credenciais da API externa.
+O primeiro teste em produção usou a OpenAPI da Petstore. A consulta
+`SELECT * FROM pet_find_by_status WHERE status = 'available'` retornou 76 linhas
+de uma página; as mensagens registraram a chamada à API e o processamento no
+DuckDB. Isso valida a ponte Portal–Render com uma API pública. O teste de uma
+API com chave e a persistência após suspensão ainda não foram concluídos.
