@@ -11,6 +11,14 @@ services:
     envVars:
       - key: LIVE_API_INTERNAL_KEY
         sync: false
+      - key: LIVE_API_STORAGE
+        sync: false
+      - key: LIVE_API_DRIVE_CLIENT_ID
+        sync: false
+      - key: LIVE_API_DRIVE_CLIENT_SECRET
+        sync: false
+      - key: LIVE_API_DRIVE_REFRESH_TOKEN
+        sync: false
       - key: LIVE_API_CATALOG_DIR
         value: /tmp/datamat-live-api/catalog
       - key: LIVE_API_TENANTS_DIR

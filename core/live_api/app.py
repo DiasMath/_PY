@@ -12,7 +12,7 @@ load_global_env()
 load_dotenv('.env.live')
 
 from core.live_api.catalog import Dataset, SourceInput, SourceUpdate, fetch_spec, operations, parse_spec, suggested_datasets, public_source
-from core.live_api.service import LiveService
+from core.live_api.service import LiveService, execution_error
 
 
 app = FastAPI(title="DataMat Live API SQL", docs_url=None, redoc_url=None)
@@ -42,6 +42,11 @@ class ExecuteRequest(BaseModel):
         if len(json.dumps(self.parameters).encode("utf-8")) > 10_000:
             raise ValueError("Parâmetros excedem 10 KB")
         return self
+
+
+class PageRequest(ExecuteRequest):
+    dataset: str = Field(min_length=1, max_length=128)
+    checkpoint: dict | None = None
 
 
 @app.get("/health")
@@ -146,6 +151,17 @@ def execute(source_id: str, body: ExecuteRequest, user: str = Depends(user_heade
         return {"execution_id": execution_id, "status": "queued", "plan": service.get(user, execution_id)["plan"]}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/v1/sources/{source_id}/page")
+def collect_page(source_id: str, body: PageRequest, user: str = Depends(user_header)):
+    try:
+        return service.collect_page(user, source_id, body.sql, body.dataset,
+                                    body.parameters, body.checkpoint, body.reuse)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, execution_error(exc)) from exc
 
 
 @app.post("/v1/sources/{source_id}/preview")

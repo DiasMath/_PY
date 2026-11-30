@@ -16,6 +16,7 @@ import duckdb
 import pandas as pd
 
 from core.live_api.children import child_frame, declared_columns
+from core.live_api.drive_store import DriveStore
 
 
 MAX_SNAPSHOT_BYTES = int(os.getenv("LIVE_API_MAX_SNAPSHOT_BYTES", str(1_000_000_000)))
@@ -38,13 +39,15 @@ def source_folder(root: Path, user: str, source_id: str) -> Path:
     return root / "s" / source_hash
 
 
-def clear_source_snapshots(root: Path, user: str, source_id: str) -> None:
+def clear_source_snapshots(root: Path, user: str, source_id: str, drive_store: DriveStore | None = None) -> None:
     target = source_folder(root, user, source_id).resolve()
     base = (root / "s").resolve()
     if not target.is_relative_to(base):
         raise ValueError("Diretório de coleta inválido")
     if target.exists():
         shutil.rmtree(target)
+    if drive_store:
+        drive_store.delete_prefix("snapshot-" + target.name + "-")
 
 
 def prune_source_snapshots(root: Path, user: str, source_id: str) -> None:
@@ -74,17 +77,25 @@ def source_bytes(folder: Path) -> int:
 
 
 class Snapshot:
-    def __init__(self, root: Path, user: str, source: dict, dataset: dict, parameters: dict):
+    def __init__(self, root: Path, user: str, source: dict, dataset: dict, parameters: dict,
+                 drive_store: DriveStore | None = None):
         operation = next(op for op in source["operations"] if op["operation_id"] == dataset["operation_id"])
         identity = {"base_url": source["base_url"], "auth": source["auth"], "dataset": dataset,
                     "operation": operation, "parameters": parameters}
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
         self.source_folder = source_folder(root, user, source["id"])
         self.folder = self.source_folder / digest[:32]
+        self.drive_store = drive_store
+        self.remote_prefix = f"snapshot-{self.source_folder.name}-{digest[:32]}-"
         self.manifest_path = self.folder / "manifest.json"
         self.state = self._read_manifest()
 
     def _read_manifest(self) -> dict:
+        if not self.manifest_path.exists() and self.drive_store:
+            saved = self.drive_store.read(self.remote_prefix + "manifest")
+            if saved is not None:
+                self.folder.mkdir(parents=True, exist_ok=True)
+                self.manifest_path.write_bytes(saved)
         if not self.manifest_path.exists():
             return {"pages": 0, "records": 0, "cursor": None, "seen_cursors": [], "offsets": {},
                     "collection_complete": False, "complete": False}
@@ -93,7 +104,10 @@ class Snapshot:
     def _write_manifest(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         temp = self.manifest_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+        data = json.dumps(self.state, ensure_ascii=False).encode("utf-8")
+        if self.drive_store:
+            self.drive_store.write(self.remote_prefix + "manifest", data)
+        temp.write_bytes(data)
         temp.replace(self.manifest_path)
 
     def database_path(self) -> Path | None:
@@ -104,17 +118,41 @@ class Snapshot:
                 return path
         return None
 
+    def read_page(self, table: str, page: int) -> list[dict]:
+        """Read one saved page without loading the whole collection into memory."""
+        name = table_file(table)[:-6] + f"-p{page}"
+        local = self.folder / "chunks" / name
+        data = local.read_bytes() if local.is_file() else None
+        if data is None and self.drive_store:
+            data = self.drive_store.read(self.remote_prefix + name)
+        if data is None:
+            return []
+        return [json.loads(line) for line in data.splitlines() if line]
+
     def prepare(self, refresh: bool = False) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         if refresh and (self.state.get("pages") or self.state.get("complete")):
             self.state = {"pages": 0, "records": 0, "cursor": None, "seen_cursors": [],
-                          "offsets": {}, "collection_complete": False, "complete": False}
+                          "offsets": {}, "page_records": {}, "collection_complete": False, "complete": False}
             self._write_manifest()
+            shutil.rmtree(self.folder / "chunks", ignore_errors=True)
+            for previous in self.folder.glob("*.jsonl"):
+                previous.unlink()
             for older in self.folder.glob("d-*.duckdb"):
                 try:
                     older.unlink()
                 except OSError:
                     raise ValueError("Banco da coleta anterior está em uso; tente atualizar novamente") from None
+        if not refresh and self.drive_store and self.state.get("pages"):
+            for filename, committed in self.state.get("offsets", {}).items():
+                path = self.folder / filename
+                if path.exists() and path.stat().st_size >= int(committed):
+                    continue
+                with path.open("wb") as stream:
+                    for page in range(1, int(self.state["pages"]) + 1):
+                        chunk = self.drive_store.read(self.remote_prefix + filename[:-6] + f"-p{page}")
+                        if chunk is not None:
+                            stream.write(chunk)
         # A crash can leave uncommitted bytes after the last durable checkpoint.
         for filename, committed in self.state.get("offsets", {}).items():
             path = self.folder / filename
@@ -139,6 +177,7 @@ class Snapshot:
         offset = int(checkpoint["records"]) - len(rows)
         tables.update({child["name"]: child_frame(frame, child, offset) for child in children})
         offsets = dict(self.state.get("offsets", {}))
+        remote_chunks = []
         for name, page_frame in tables.items():
             if page_frame.empty:
                 continue
@@ -150,11 +189,19 @@ class Snapshot:
                 stream.flush()
                 os.fsync(stream.fileno())
                 offsets[filename] = stream.tell()
+            remote_chunks.append((self.remote_prefix + filename[:-6] + f"-p{checkpoint['pages']}", data))
+            chunk_path = self.folder / "chunks" / (filename[:-6] + f"-p{checkpoint['pages']}")
+            chunk_path.parent.mkdir(parents=True, exist_ok=True)
+            chunk_path.write_bytes(data)
         if sum(offsets.values()) > MAX_SNAPSHOT_BYTES:
             raise ValueError("Coleta excedeu o espaço permitido; aumente LIVE_API_MAX_SNAPSHOT_BYTES para continuar")
         if source_bytes(self.source_folder) > MAX_SOURCE_BYTES:
             raise ValueError("Coletas da conexão excederam o espaço permitido; remova ou atualize fontes antigas")
+        if self.drive_store:
+            for artifact, data in remote_chunks:
+                self.drive_store.write(artifact, data)
         self.state = {**self.state, **checkpoint, "offsets": offsets,
+                      "page_records": {**self.state.get("page_records", {}), str(checkpoint["pages"]): checkpoint["records"]},
                       "collection_complete": checkpoint["complete"], "complete": False}
         self._write_manifest()
 

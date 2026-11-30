@@ -215,7 +215,8 @@ def _safe_http_get(url: str, **kwargs):
 
 def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, deadline: float, progress=None,
             budget: dict | None = None, row_limit: int | None = None, page_sink=None,
-            resume: dict | None = None, max_pages: int = MAX_PAGES) -> tuple[pd.DataFrame, dict]:
+            resume: dict | None = None, max_pages: int = MAX_PAGES,
+            stop_after_page: bool = False) -> tuple[pd.DataFrame, dict]:
     op = next(o for o in source["operations"] if o["operation_id"] == dataset["operation_id"])
     path = op["path"]
     declared = {(p["name"], p["in"]): p for p in op["parameters"]}
@@ -302,10 +303,12 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
         if not isinstance(page_data, list) or any(not isinstance(item, dict) for item in page_data):
             raise ValueError("Resposta não é lista de objetos nem objeto JSON")
         pages += 1
+        if row_limit and page_sink:
+            page_data = page_data[:max(0, row_limit - record_count)]
         if not page_sink:
             rows.extend(page_data)
         record_count += len(page_data)
-        if row_limit and len(rows) >= row_limit:
+        if row_limit and (record_count if page_sink else len(rows)) >= row_limit:
             rows = rows[:row_limit]
             limited = True
         if not page_sink and len(rows) > MAX_RECORDS:
@@ -336,11 +339,11 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
                                   "complete": complete})
         if progress:
             progress({"dataset": dataset["name"], "pages": pages, "records": record_count if page_sink else len(rows)})
-        if complete:
+        if complete or stop_after_page:
             break
     if page_sink:
         return pd.DataFrame(), {"dataset": dataset["name"], "operation_id": op["operation_id"], "pages": pages,
-                                "records": record_count, "complete": True, "reported_total": total, "limited_by_sql": False}
+                                "records": record_count, "complete": complete, "reported_total": total, "limited_by_sql": limited}
     frame = pd.json_normalize(rows, sep="_")
     if int(frame.memory_usage(deep=True).sum()) > 100_000_000:
         raise ValueError("Dataset excede o orçamento de memória; nenhum resultado parcial foi retornado")
@@ -383,8 +386,8 @@ class LiveService:
             op = operations[dataset["operation_id"]]
             paging = dataset["pagination"]["mode"]
             supplied = bound.get(dataset["name"], {})
-            snapshot = Snapshot(self.catalog.root, user, source, dataset, supplied)
-            cached = bool(reuse and snapshot.database_path())
+            snapshot = Snapshot(self.catalog.root, user, source, dataset, supplied, self.catalog.drive_store)
+            cached = bool(reuse and (snapshot.database_path() or snapshot.state.get("collection_complete")))
             endpoint_plans.append({
                 "dataset": dataset["name"], "path": op["path"], "pagination": paging,
                 "max_pages": 0 if cached else 1 if paging == "none" else MAX_PAGES if simple_limit else MAX_SNAPSHOT_PAGES,
@@ -399,6 +402,89 @@ class LiveService:
         return {"endpoints": endpoint_plans, "child_tables": [child["name"] for child in requested_children],
                 "max_pages": max_pages, "max_http_attempts": max_pages * 3,
                 "reuse_requested": reuse, "limit_pushdown": simple_limit if not any(item["cached"] for item in endpoint_plans) else None}
+
+    def collect_page(self, user: str, source_id: str, sql: str, dataset_name: str,
+                     parameters: dict | None = None, checkpoint: dict | None = None,
+                     reuse: bool = False) -> dict:
+        """Fetch one documented API page for browser-side SQL without sending credentials."""
+        source = self.catalog.get(user, source_id)
+        if not source:
+            raise ValueError("Fonte não encontrada")
+        datasets = plan(sql, source)
+        dataset = next((item for item in datasets if item["name"] == dataset_name), None)
+        if not dataset:
+            raise ValueError("Dataset não usado pela consulta")
+        bound = bind_sql_parameters(sql, source, datasets, parameters or {})
+        resume = checkpoint or {}
+        if not isinstance(resume, dict) or len(json.dumps(resume).encode()) > 16_000:
+            raise ValueError("Checkpoint de paginação inválido")
+        pages = resume.get("pages", 0)
+        records = resume.get("records", 0)
+        cursor = resume.get("cursor")
+        seen = resume.get("seen_cursors", [])
+        if (not isinstance(pages, int) or isinstance(pages, bool) or pages < 0 or pages >= MAX_SNAPSHOT_PAGES
+                or not isinstance(records, int) or isinstance(records, bool) or records < 0
+                or (cursor is not None and (not isinstance(cursor, str) or len(cursor) > 1024))
+                or not isinstance(seen, list) or any(not isinstance(value, str) or len(value) > 1024 for value in seen)):
+            raise ValueError("Checkpoint de paginação inválido")
+        referenced = {table.name.lower() for table in parse(sql, read="duckdb")[0].find_all(exp.Table)}
+        children = [child for child in child_tables(source) if child["parent_dataset"] == dataset_name
+                    and child["name"].lower() in referenced]
+        simple_limit = safe_row_limit(sql, datasets, children)
+        all_children = [child for child in child_tables(source) if child["parent_dataset"] == dataset_name]
+        snapshot = Snapshot(self.catalog.root, user, source, dataset, bound.get(dataset_name, {}), self.catalog.drive_store)
+        with self.lock:
+            snapshot_lock = self.snapshot_locks.setdefault(str(snapshot.folder), Lock())
+        with snapshot_lock:
+            snapshot.state = snapshot._read_manifest()
+            if checkpoint is None:
+                snapshot.prepare(refresh=not reuse or (not snapshot.state.get("collection_complete") and snapshot.state["pages"] == 0))
+            saved = snapshot.state
+            # Deliver saved pages first so a new browser session can use a complete
+            # collection from Drive without calling the external API again.
+            if reuse and pages < saved["pages"]:
+                next_page = pages + 1
+                page_rows = snapshot.read_page("data", next_page)
+                cumulative = saved.get("page_records", {}).get(str(next_page))
+                if cumulative is None:
+                    cumulative = sum(len(snapshot.read_page("data", number)) for number in range(1, next_page + 1))
+                previous = saved.get("page_records", {}).get(str(pages), 0)
+                if cumulative > previous and len(page_rows) != cumulative - previous:
+                    raise ValueError("Página salva no Google Drive está incompleta; atualize os dados")
+                complete = bool(saved.get("collection_complete") and next_page == saved["pages"])
+                next_state = ({"pages": next_page, "records": cumulative, "replay": True}
+                              if next_page < saved["pages"] else
+                              {key: saved.get(key) for key in ("pages", "records", "cursor", "seen_cursors", "reported_total", "complete")})
+                next_state["complete"] = complete
+                child_rows = {child["name"]: snapshot.read_page(child["name"], next_page) for child in children}
+                columns = list(page_rows[0]) if page_rows else sorted(declared_columns(source, dataset)[0]) or ["_empty"]
+                return {"dataset": dataset_name, "rows": page_rows, "columns": columns,
+                        "children": child_rows, "child_columns": {child["name"]: list(child_rows[child["name"]][0]) if child_rows[child["name"]] else [column["name"] for column in child["columns"]] for child in children},
+                        "checkpoint": next_state, "complete": complete, "pages": next_page, "records": cumulative}
+            if checkpoint is not None and (pages != saved["pages"] or records != saved["records"]
+                    or (not resume.get("replay") and cursor != saved.get("cursor"))):
+                raise ValueError("Checkpoint da coleta desatualizado; reinicie a consulta")
+            if saved.get("collection_complete"):
+                raise ValueError("Coleta já concluída; ative Reutilizar dados salvos")
+            captured: dict = {}
+
+            def page_sink(rows: list[dict], state: dict) -> None:
+                snapshot.append_page(rows, state, source, dataset, bound, all_children)
+                captured["checkpoint"] = state
+
+            _, stats = extract(source, dataset, bound, Event(), time.monotonic() + MAX_SECONDS,
+                               row_limit=simple_limit, page_sink=page_sink, resume=saved,
+                               max_pages=saved["pages"] + 1, stop_after_page=True)
+            next_page = stats["pages"]
+            page_rows = snapshot.read_page("data", next_page)
+            if len(page_rows) != stats["records"] - saved["records"]:
+                raise ValueError("Página coletada não foi persistida completamente")
+            child_rows = {child["name"]: snapshot.read_page(child["name"], next_page) for child in children}
+            columns = list(page_rows[0]) if page_rows else sorted(declared_columns(source, dataset)[0]) or ["_empty"]
+            return {"dataset": dataset_name, "rows": page_rows, "columns": columns,
+                    "children": child_rows, "child_columns": {child["name"]: list(child_rows[child["name"]][0]) if child_rows[child["name"]] else [column["name"] for column in child["columns"]] for child in children},
+                    "checkpoint": captured["checkpoint"], "complete": stats["complete"],
+                    "pages": stats["pages"], "records": stats["records"]}
 
     def start(self, user: str, source_id: str, sql: str, reuse: bool = False, parameters: dict | None = None) -> str:
         source = self.catalog.get(user, source_id)
@@ -535,7 +621,7 @@ class LiveService:
             for dataset in datasets:
                 name = dataset["name"]
                 children = [child for child in all_children if child["parent_dataset"] == name]
-                snapshot = Snapshot(self.catalog.root, item["user"], source, dataset, parameters.get(name, {}))
+                snapshot = Snapshot(self.catalog.root, item["user"], source, dataset, parameters.get(name, {}), self.catalog.drive_store)
                 with self.lock:
                     snapshot_lock = self.snapshot_locks.setdefault(str(snapshot.folder), Lock())
                 with snapshot_lock:
@@ -642,4 +728,4 @@ class LiveService:
                     if item.get("connection"):
                         item["connection"].interrupt()
         with source_lock:
-            clear_source_snapshots(self.catalog.root, user, source_id)
+            clear_source_snapshots(self.catalog.root, user, source_id, self.catalog.drive_store)

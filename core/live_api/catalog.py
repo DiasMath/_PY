@@ -15,6 +15,7 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 from cryptography.fernet import Fernet
 from core.live_api.children import _combined_schema, child_tables
+from core.live_api.drive_store import DriveStore, configured_store
 from core.live_api.http import get as pinned_https_get, public_address
 
 
@@ -332,15 +333,32 @@ def suggested_datasets(ops: list[dict], existing: list[dict] | None = None) -> t
 
 
 class Catalog:
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, drive_store: DriveStore | None = None):
         self.root = root or Path(os.getenv("LIVE_API_CATALOG_DIR", ".live_api"))
+        self.drive_store = drive_store if drive_store is not None else (configured_store() if root is None else None)
         self._write_lock = RLock()
 
     def _folder(self, user: str) -> Path:
         return self.root / hashlib.sha256(user.encode()).hexdigest()
 
+    def _source_artifact(self, user: str, source_id: str) -> str:
+        return f"source-{hashlib.sha256(user.encode()).hexdigest()}-{source_id}"
+
     def list(self, user: str) -> list[dict]:
         folder = self._folder(user)
+        if self.drive_store:
+            prefix = self._source_artifact(user, "")
+            remote = set(self.drive_store.names(prefix))
+            folder.mkdir(parents=True, exist_ok=True)
+            for path in folder.glob("*.json"):
+                if self._source_artifact(user, path.stem) not in remote:
+                    self.drive_store.write(self._source_artifact(user, path.stem), path.read_bytes())
+            for artifact in remote:
+                source_id = artifact[len(prefix):]
+                if re.fullmatch(r"[0-9a-f]{32}", source_id):
+                    payload = self.drive_store.read(artifact)
+                    if payload is not None:
+                        (folder / f"{source_id}.json").write_bytes(payload)
         if not folder.exists():
             return []
         # Upgrade older imports on first read. This is idempotent and keeps
@@ -351,6 +369,11 @@ class Catalog:
         if not re.fullmatch(r"[0-9a-f]{32}", source_id):
             return None
         path = self._folder(user) / f"{source_id}.json"
+        if not path.exists() and self.drive_store:
+            payload = self.drive_store.read(self._source_artifact(user, source_id))
+            if payload is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
     def create(self, user: str, source: SourceInput) -> dict:
@@ -407,12 +430,7 @@ class Catalog:
         _upgrade_wrapped_datasets(ops, record["datasets"])
         automatic, _ = suggested_datasets(ops, record["datasets"])
         record["datasets"].extend(item.model_dump() for item in automatic)
-        folder = self._folder(user)
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{record['id']}.json"
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        temp.replace(path)
+        self._write(user, record["id"], record)
         return record
 
     def update(self, user: str, source_id: str, update: SourceUpdate) -> dict:
@@ -446,8 +464,12 @@ class Catalog:
 
     def _write(self, user: str, source_id: str, record: dict) -> None:
         path = self._folder(user) / f"{source_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = json.dumps(record, ensure_ascii=False).encode("utf-8")
+        if self.drive_store:
+            self.drive_store.write(self._source_artifact(user, source_id), data)
         temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        temp.write_bytes(data)
         temp.replace(path)
 
     def add_dataset(self, user: str, source_id: str, dataset: Dataset) -> dict:
@@ -465,10 +487,7 @@ class Catalog:
             raise ValueError("Nome SQL já utilizado")
         current["datasets"].append(dataset.model_dump())
         _upgrade_wrapped_datasets(current["operations"], current["datasets"])
-        path = self._folder(user) / f"{source_id}.json"
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
-        temp.replace(path)
+        self._write(user, source_id, current)
         return current
 
     def auto_map(self, user: str, source_id: str) -> tuple[dict, dict]:
@@ -484,10 +503,7 @@ class Catalog:
             selected, skipped = suggested_datasets(current["operations"], current["datasets"])
             if selected or metadata_changed or upgraded:
                 current["datasets"].extend(item.model_dump() for item in selected)
-                path = self._folder(user) / f"{source_id}.json"
-                temp = path.with_suffix(".tmp")
-                temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
-                temp.replace(path)
+                self._write(user, source_id, current)
             return current, {"added": [item.name for item in selected], "upgraded": upgraded, "skipped": skipped}
 
     def sync(self, user: str, source_id: str, spec: dict, spec_url: str | None = None) -> tuple[dict, dict]:
@@ -512,8 +528,5 @@ class Catalog:
         _upgrade_wrapped_datasets(new_ops, current["datasets"])
         automatic, _ = suggested_datasets(new_ops, current["datasets"])
         current["datasets"].extend(item.model_dump() for item in automatic)
-        path = self._folder(user) / f"{source_id}.json"
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
-        temp.replace(path)
+        self._write(user, source_id, current)
         return current, {"added": sorted(after - before), "removed": sorted(before - after), "unchanged": len(after & before)}
