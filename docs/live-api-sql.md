@@ -1,7 +1,10 @@
 # Live API SQL Workbench
 
+Para publicar o serviço Python na Render e conectá-lo ao Portal na Vercel,
+veja [o guia de produção](deploy-live-api-render.md).
+
 O Portal (localhost:3000) autentica o usuário com Firebase e encaminha as chamadas
-`/api/sql/live/*` ao FastAPI local (`127.0.0.1:8001`). O proxy acrescenta
+`/api/sql/live/*` ao FastAPI local (`127.0.0.1:8002`). O proxy acrescenta
 `X-Live-API-Key` e `X-Live-User`; nenhum segredo da fonte vai ao navegador.
 O serviço usa `APISourceAdapter` para autenticação, retries e rate limiting,
 normaliza a resposta em DataFrames e registra os datasets numa conexão DuckDB
@@ -27,8 +30,9 @@ nem abre MySQL. A conexão MySQL e suas rotas atuais permanecem independentes.
 consulta, em vez de retornar dados parciais. O SQL só pode ler datasets
 cadastrados. URLs de documentação e API devem ser HTTPS públicas.
 
-O catálogo local é JSON sem credenciais. Segredos são referências a variáveis
-de ambiente lidas apenas no processo Python. Sessões e DataFrames expiram
+O catálogo local é JSON; chaves de API são criptografadas com
+`LIVE_API_INTERNAL_KEY`. Outros segredos podem ser referências a variáveis de
+ambiente lidas apenas no processo Python. Sessões e DataFrames expiram
 após inatividade; o catálogo não contém dados extraídos.
 O FastAPI carrega o `.env` global já usado pelo framework e depois `.env.live`.
 Variáveis específicas de tenant devem ter nomes distintos e estar disponíveis
@@ -63,7 +67,7 @@ $bytes = New-Object byte[] 32
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $key = [BitConverter]::ToString($bytes).Replace('-', '')
 Add-Content -LiteralPath .env.live -Value "LIVE_API_INTERNAL_KEY=$key"
-.\.venv-live\Scripts\python.exe -m uvicorn core.live_api.app:app --host 127.0.0.1 --port 8001 --workers 1
+.\.venv-live\Scripts\python.exe -m uvicorn core.live_api.app:app --host 127.0.0.1 --port 8002 --workers 1
 ```
 
 Guarde o mesmo valor de `$key` em `Portal-DataMat/.env.local` sem apagar as
@@ -71,7 +75,7 @@ variáveis Firebase/MySQL já configuradas. Em outro PowerShell, na raiz do
 Portal:
 
 ```powershell
-Add-Content -LiteralPath .env.local -Value 'LIVE_API_URL=http://127.0.0.1:8001'
+Add-Content -LiteralPath .env.local -Value 'LIVE_API_URL=http://127.0.0.1:8002'
 Add-Content -LiteralPath .env.local -Value 'LIVE_API_INTERNAL_KEY=COLE_A_MESMA_CHAVE'
 npm run dev
 ```
@@ -79,7 +83,7 @@ npm run dev
 No checkout local já existente do Portal, use o `node_modules` atual; não
 rode `npm ci` sobre alterações locais de `package.json`/`package-lock.json`
 sem revisá-las. O Portal fica em `http://localhost:3000`; o FastAPI só escuta em
-`127.0.0.1:8001`. Os dois processos precisam usar a mesma chave. Para
+`127.0.0.1:8002`. Os dois processos precisam usar a mesma chave. Para
 encerrá-los, pressione `Ctrl+C` em cada terminal. `LIVE_API_CATALOG_DIR`
 é opcional e define o diretório do catálogo (padrão `.live_api/`).
 

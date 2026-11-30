@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from core.live_api.http import post as pinned_https_post, public_address
 def tenant_oauth_settings(tenant_id: str, base_url: str) -> tuple[dict, Path]:
     if not re.fullmatch(r"[A-Za-z_0-9-]{1,64}", tenant_id):
         raise ValueError("Tenant OAuth2 inválido")
-    tenants_root = (ROOT_DIR / "tenants").resolve()
+    tenants_root = Path(os.getenv("LIVE_API_TENANTS_DIR") or ROOT_DIR / "tenants").resolve()
     config = tenants_root / tenant_id / "config" / ".env"
     if not config.resolve().is_relative_to(tenants_root) or not config.is_file():
         raise ValueError("Configuração OAuth2 do tenant não encontrada")
@@ -29,7 +30,8 @@ def tenant_oauth_settings(tenant_id: str, base_url: str) -> tuple[dict, Path]:
     client_id = values["OAUTH_CLIENT_ID"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", client_id):
         raise ValueError("Client ID OAuth2 inválido")
-    cache = ROOT_DIR / ".secrets" / f"oauth2_tokens_{client_id}.json"
+    secrets_root = Path(os.getenv("LIVE_API_SECRETS_DIR") or ROOT_DIR / ".secrets").resolve()
+    cache = secrets_root / f"oauth2_tokens_{client_id}.json"
     return values, cache
 
 

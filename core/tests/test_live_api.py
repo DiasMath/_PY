@@ -798,6 +798,28 @@ class LiveApiTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "deve coincidir"):
                 tenant_oauth_settings("LOJAJUNTOS", "https://other.example.com")
 
+    def test_tenant_oauth_uses_configured_persistent_paths(self):
+        from core.live_api.tenant_oauth import tenant_oauth_settings
+        root = Path(self.temp.name)
+        tenants = root / "persistent" / "tenants"
+        secrets = root / "persistent" / "secrets"
+        config = tenants / "LOJAJUNTOS" / "config"
+        config.mkdir(parents=True)
+        (config / ".env").write_text(
+            "API_BASE_URL=https://api.example.com/\n"
+            "OAUTH_CLIENT_ID=fixture-client\nOAUTH_CLIENT_SECRET=fixture-secret\n"
+            "OAUTH_TOKEN_URL=https://login.example.com/token\n"
+            "OAUTH_REDIRECT_URI=https://example.com/callback\n",
+            encoding="utf-8",
+        )
+        with patch.dict("os.environ", {
+            "LIVE_API_TENANTS_DIR": str(tenants),
+            "LIVE_API_SECRETS_DIR": str(secrets),
+        }):
+            values, cache = tenant_oauth_settings("LOJAJUNTOS", "https://api.example.com")
+        self.assertEqual(values["OAUTH_CLIENT_ID"], "fixture-client")
+        self.assertEqual(cache, secrets / "oauth2_tokens_fixture-client.json")
+
     def test_portuguese_page_parameters_are_mapped_automatically(self):
         spec = {
             "openapi": "3.0.3", "info": {"title": "Paginada", "version": "1"},
