@@ -359,7 +359,8 @@ def extract(source: dict, dataset: dict, parameters: dict, cancelled: Event, dea
 class LiveService:
     def __init__(self, catalog: Catalog | None = None):
         self.catalog = catalog or Catalog()
-        self.pool = ThreadPoolExecutor(max_workers=4)
+        workers = max(1, min(4, int(os.getenv("LIVE_API_EXECUTION_WORKERS", "4"))))
+        self.pool = ThreadPoolExecutor(max_workers=workers)
         self.executions: dict[str, dict] = {}
         self.sessions: dict[tuple[str, str], dict] = {}
         self.snapshot_locks: dict[str, Lock] = {}

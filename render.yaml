@@ -3,21 +3,23 @@ services:
     name: datamat-live-api
     runtime: python
     branch: main
-    plan: 1c-2g
+    plan: free
     numInstances: 1
     buildCommand: pip install -r requirements-live.txt
     startCommand: uvicorn core.live_api.app:app --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /health
-    disk:
-      name: live-api-data
-      mountPath: /var/data
-      sizeGB: 5
     envVars:
       - key: LIVE_API_INTERNAL_KEY
         sync: false
       - key: LIVE_API_CATALOG_DIR
-        value: /var/data/catalog
+        value: /tmp/datamat-live-api/catalog
       - key: LIVE_API_TENANTS_DIR
-        value: /var/data/tenants
+        value: /tmp/datamat-live-api/tenants
       - key: LIVE_API_SECRETS_DIR
-        value: /var/data/secrets
+        value: /tmp/datamat-live-api/secrets
+      - key: LIVE_API_EXECUTION_WORKERS
+        value: "1"
+      - key: LIVE_API_MAX_RECORDS
+        value: "5000"
+      - key: LIVE_API_MAX_RESULTS
+        value: "1000"
