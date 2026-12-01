@@ -9,17 +9,17 @@ do Portal. Os jobs ETL existentes não são iniciados por esse serviço.
 - `render.yaml` usa o plano `free` (512 MB) sem disco persistente. A Render
   suspende o serviço após 15 minutos sem tráfego; a primeira chamada seguinte
   pode levar cerca de um minuto.
-- O sistema de arquivos é temporário. **Conexões importadas, coletas salvas e
-  tokens OAuth desaparecem** quando o serviço suspende, reinicia ou recebe um
-  novo deploy. O plano gratuito serve para validar a ponte e fazer testes,
-  não para guardar configurações de uso contínuo.
+- O sistema de arquivos é temporário. Com `LIVE_API_STORAGE=drive`, fontes,
+  coletas e tokens OAuth são cifrados e persistidos no `appDataFolder` do Google
+  Drive. Veja [live-api-google-drive.md](live-api-google-drive.md). Execuções
+  ainda em andamento não sobrevivem ao reinício do serviço.
 - O serviço usa uma instância e um worker, pois as execuções em andamento são
   mantidas em memória. Para caber nos 512 MB, a configuração limita cada extração
   simples a 5.000 registros e cada resposta SQL a 1.000 linhas.
-- O plano Free não oferece shell nem transferência de arquivos para o serviço.
-  O fluxo OAuth de tenant, que depende de arquivos de configuração e token,
-  precisa de armazenamento durável e de um modo seguro de provisioná-los antes
-  de ser usado em produção.
+- O plano Free não oferece shell. O fluxo OAuth de tenant precisa de
+  provisionamento seguro da configuração e dos tokens no Drive; para as fontes
+  locais Bling e Brawl, o procedimento está em
+  [live-api-google-drive.md](live-api-google-drive.md).
 - Os limites gratuitos de horas, banda e builds podem suspender o serviço ou
   gerar cobrança caso a conta tenha forma de pagamento. Confira os limites da
   sua conta Render.
@@ -43,7 +43,9 @@ serviço. A integração GitHub não foi ampliada para o repositório `_PY`.
   `/tmp/datamat-live-api/catalog`, `LIVE_API_TENANTS_DIR` =
   `/tmp/datamat-live-api/tenants`, `LIVE_API_SECRETS_DIR` =
   `/tmp/datamat-live-api/secrets`, `LIVE_API_EXECUTION_WORKERS` = `1`,
-  `LIVE_API_MAX_RECORDS` = `5000` e `LIVE_API_MAX_RESULTS` = `1000`.
+  `LIVE_API_MAX_RECORDS` = `5000`, `LIVE_API_MAX_RESULTS` = `1000` e
+  `LIVE_API_STORAGE` = `drive`, com as três credenciais OAuth do Drive. Os
+  limites de coleta e resultado são configuráveis na Render.
 - Auto-Deploy: Off. Para publicar um novo commit de `main`, abra o serviço na
   Render e use **Manual Deploy** após revisar o commit.
 
@@ -67,15 +69,14 @@ Next.js; não use o prefixo `NEXT_PUBLIC_`.
 
 ## Dados e credenciais locais
 
-O catálogo local em `.live_api/` não é publicado pelo Git. Importe uma API
-pública pelo Portal em produção para o primeiro teste. Também é possível testar
-uma API com chave no campo protegido da conexão, sabendo que a conexão será
-perdida quando o serviço suspender. Não inclua catálogo, arquivos `.env` ou
-tokens em commits ou artefatos de CI.
+O catálogo local em `.live_api/` não é publicado pelo Git. Conexões criadas no
+Portal são persistidas no Drive cifradas e reaparecem após reinícios da Render.
+Não inclua catálogo, arquivos `.env` ou tokens em commits ou artefatos de CI.
 
-Conexões OAuth de tenant, como Bling, exigem configuração e tokens em arquivos.
-O plano Free não oferece armazenamento durável nem shell para provisioná-los.
-Não considere o teste OAuth de produção concluído neste plano.
+Conexões OAuth de tenant, como Bling, exigem configuração e tokens no Drive. A
+migração local do Bling está preparada, mas ainda depende de autorização para
+copiar seu client secret e refresh token. O teste OAuth em produção continua
+pendente.
 
 APIs que restringem por IP, como uma chave Brawl Stars criada para um IP local,
 precisam permitir o IP de saída da Render antes do teste de produção.
@@ -87,11 +88,12 @@ precisam permitir o IP de saída da Render antes do teste de produção.
 2. No Portal publicado, entre como administrador e abra o SQL Workbench.
 3. Importe uma API pública sem autenticação, execute um `SELECT` e confira o
    resultado e as mensagens de coleta.
-4. Teste uma conexão com chave. Após uma suspensão, confirme que o catálogo
-   temporário foi apagado e importe a conexão novamente.
+4. Após uma suspensão ou reinício, confirme que as conexões e coletas salvas
+   reaparecem. Teste separadamente as credenciais de cada nova API.
 
 O primeiro teste em produção usou a OpenAPI da Petstore. A consulta
 `SELECT * FROM pet_find_by_status WHERE status = 'available'` retornou 76 linhas
 de uma página; as mensagens registraram a chamada à API e o processamento no
 DuckDB. Isso valida a ponte Portal–Render com uma API pública. O teste de uma
-API com chave e a persistência após suspensão ainda não foram concluídos.
+API com chave em produção ainda não foi concluído. A persistência no Drive foi
+validada com uma fonte pública e uma consulta SQL após o deploy.
