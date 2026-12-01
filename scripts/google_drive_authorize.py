@@ -28,10 +28,32 @@ SCOPE = "https://www.googleapis.com/auth/drive.appdata"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
 
+def client_settings(client_file: Path) -> dict:
+    payload = json.loads(client_file.read_text(encoding="utf-8"))
+    if "installed" in payload:
+        return payload["installed"]
+    if set(payload) != {"client_json_dpapi"}:
+        raise ValueError("Cliente OAuth inválido")
+    powershell = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$cipher = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+$plain = [Security.Cryptography.ProtectedData]::Unprotect(
+    $cipher, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+[Console]::Out.Write([Text.Encoding]::UTF8.GetString($plain))
+'''
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", powershell],
+        input=payload["client_json_dpapi"], text=True,
+        capture_output=True, check=True,
+    )
+    return json.loads(result.stdout)["installed"]
+
+
 def authorize(client_file: Path, output_env: Path, *, open_browser: bool = True) -> None:
     if output_env.exists():
         raise FileExistsError(f"Arquivo de saída já existe: {output_env}")
-    config = json.loads(client_file.read_text(encoding="utf-8"))["installed"]
+    config = client_settings(client_file)
     client_id, client_secret = config["client_id"], config["client_secret"]
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
