@@ -31,6 +31,26 @@ O primeiro comando apenas conta os arquivos pendentes. O segundo copia cada `dat
 
 O projeto OAuth externo anterior pode permanecer como cópia de segurança até a validação. Se o projeto novo for Pessoal, somente a conta Google que o criou poderá autorizar o cliente.
 
+## Migrar fontes locais Bling e Brawl para produção
+
+O script `scripts/migrate_local_live_sources.py` faz uma prévia sem escrever no Drive. Selecione as fontes com `--include bling` ou `--include brawl`; sem essa opção, seleciona ambas. Para o Bling, copia somente os campos `API_BASE_URL` e `OAUTH_*` necessários ao runtime e os campos necessários do cache de tokens. Ele não copia o `.env` inteiro do tenant nem senhas de bancos de dados. Para o Brawl, descriptografa a API key com a chave local e cifra novamente com a chave interna de produção. A conta local e a conta do Portal devem ter o mesmo hash de usuário. O script preserva os IDs das fontes e recusa sobrescrever artefatos diferentes.
+
+```powershell
+python scripts\migrate_local_live_sources.py `
+  --source-folder "D:\DATAMAT\_PY\.live_api\<hash-da-conta>" `
+  --local-env "D:\DATAMAT\_PY\.env.live" `
+  --drive-env ".secrets\live-api-drive-personal.dpapi.json" `
+  --tenant-config "D:\DATAMAT\_PY\tenants\LOJAJUNTOS\config\.env" `
+  --tenant-tokens-dir "D:\DATAMAT\_PY\.secrets" `
+  --include bling
+```
+
+Após revisar a prévia e obter autorização para enviar os segredos ao Drive, use o mesmo comando com `--production-key-env ".secrets\render-internal-key.dpapi.json" --apply`. Esse arquivo DPAPI deve conter apenas `LIVE_API_INTERNAL_KEY` cifrada para a conta Windows atual e permanecer fora do Git. O script valida cada gravação lendo o artefato de volta.
+
+Antes de migrar o Bling, renove o token local para copiar o refresh token mais recente e interrompa outras execuções locais que usem a mesma conta OAuth. Se o provedor rotacionar o refresh token em produção, o cache local deixará de ser válido; o cache no Drive passa a ser o principal.
+
+A chave atual do Brawl Stars permite apenas um IP que não está nos blocos de saída informados pelo serviço Render. Migrar essa chave sem substituí-la não tornará as consultas do Brawl funcionais. Crie uma chave apropriada para o endereço de saída usado em produção ou use um serviço de saída fixa antes de habilitar a fonte. Os IPs padrão da Render são compartilhados e podem variar dentro dos blocos da região.
+
 O Portal não precisa receber os valores de OAuth do Drive. Ele já usa `LIVE_API_INTERNAL_KEY` para falar com o backend. A conta Google que autoriza o script é a única dona do `appDataFolder`; essa área não aparece como pasta comum no Meu Drive.
 
 Para voltar temporariamente ao armazenamento local, ajuste `LIVE_API_STORAGE=local`. Dados já gravados no Drive continuam lá, mas a instância local não os lerá até voltar a `drive`.
