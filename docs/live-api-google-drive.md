@@ -10,12 +10,12 @@ O modo `drive` salva fontes importadas, páginas coletadas, configuração de te
 4. No computador que tem navegador, execute:
 
    ```powershell
-   D:\DATAMAT\_PY\.venv-live\Scripts\python.exe scripts\google_drive_authorize.py --client-secrets "C:\caminho\client_secret.json"
+   D:\DATAMAT\_PY\.venv-live\Scripts\python.exe scripts\google_drive_authorize.py --client-secrets "C:\caminho\client_secret.json" --output-env ".secrets\live-api-drive.dpapi.json"
    ```
 
-   A autorização abre no navegador e volta ao terminal. O script mostra quatro variáveis. Copie seus valores **diretamente para Environment do serviço `datamat-live-api` na Render**, marcando os segredos como protegidos. Não cole os valores no chat nem no Git.
+   A autorização abre no navegador e volta ao terminal. O script salva as quatro variáveis criptografadas com DPAPI para a conta Windows atual; ele não imprime os segredos. Se o navegador padrão não acessar o Google, execute com `--no-browser` e abra a URL exibida em outro navegador. O callback local precisa alcançar o computador que está executando o script.
 
-5. Na Render, configure `LIVE_API_STORAGE=drive`, `LIVE_API_DRIVE_CLIENT_ID`, `LIVE_API_DRIVE_CLIENT_SECRET` e `LIVE_API_DRIVE_REFRESH_TOKEN`. Preserve `LIVE_API_INTERNAL_KEY`. Publique o backend depois de configurar todas as variáveis.
+5. Na Render, configure `LIVE_API_STORAGE=drive`, `LIVE_API_DRIVE_CLIENT_ID`, `LIVE_API_DRIVE_CLIENT_SECRET` e `LIVE_API_DRIVE_REFRESH_TOKEN`. Preserve `LIVE_API_INTERNAL_KEY`. Se exportar temporariamente as variáveis descriptografadas para usar **Import from .env**, apague o arquivo `.env` local logo após importar. Nunca envie o JSON do cliente ou o arquivo de variáveis ao Git. Publique o backend depois de configurar todas as variáveis.
 6. No Portal, abra uma fonte API, execute uma consulta paginada com **Executar no navegador** e **Reutilizar dados salvos**. Reabra o serviço Render ou espere o reinício; a mesma consulta deve usar as páginas recuperadas do Drive, sem repetir os GETs externos.
 
 No projeto Google Cloud **Datamat**, a Drive API foi ativada e o cliente OAuth de desktop foi criado com o escopo `drive.appdata`. A conta administradora foi adicionada como usuária de teste. **O app ainda está em modo Testing**: nesse modo, o refresh token pode expirar em sete dias. Para uso contínuo, conclua o branding OAuth com os links públicos reais do DataMat e publique o app em produção. Não invente uma Política de Privacidade ou Termos de Serviço apenas para liberar esse passo.

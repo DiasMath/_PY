@@ -1,7 +1,9 @@
 """Obtain a Google Drive appDataFolder refresh token on the operator's computer.
 
 Usage: python scripts/google_drive_authorize.py --client-secrets C:\\path\\client_secret.json
+       --output-env .secrets\\live-api-drive.dpapi.json
 The downloaded Desktop OAuth client JSON is read locally and never uploaded.
+The refresh token is saved with Windows DPAPI and is never printed.
 """
 
 from __future__ import annotations
@@ -10,7 +12,9 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import secrets
+import subprocess
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -24,7 +28,9 @@ SCOPE = "https://www.googleapis.com/auth/drive.appdata"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
 
-def authorize(client_file: Path) -> None:
+def authorize(client_file: Path, output_env: Path, *, open_browser: bool = True) -> None:
+    if output_env.exists():
+        raise FileExistsError(f"Arquivo de saída já existe: {output_env}")
     config = json.loads(client_file.read_text(encoding="utf-8"))["installed"]
     client_id, client_secret = config["client_id"], config["client_secret"]
     state = secrets.token_urlsafe(32)
@@ -58,9 +64,12 @@ def authorize(client_file: Path) -> None:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        print("Abrindo a autorização do Google no navegador...")
-        webbrowser.open(url)
-        if not completed.wait(300):
+        if open_browser:
+            print("Abrindo a autorização do Google no navegador...", flush=True)
+            webbrowser.open(url)
+        else:
+            print("Abra esta URL para autorizar o Drive:\n" + url, flush=True)
+        if not completed.wait(1200):
             raise TimeoutError("Tempo de autorização esgotado")
     finally:
         server.shutdown()
@@ -75,14 +84,49 @@ def authorize(client_file: Path) -> None:
     refresh_token = response.json().get("refresh_token")
     if not refresh_token:
         raise RuntimeError("O Google não retornou refresh token; revogue a autorização e repita")
-    print("\nConfigure estes valores como variáveis secretas no Render; não os envie pelo chat:")
-    print("LIVE_API_DRIVE_CLIENT_ID=" + client_id)
-    print("LIVE_API_DRIVE_CLIENT_SECRET=" + client_secret)
-    print("LIVE_API_DRIVE_REFRESH_TOKEN=" + refresh_token)
-    print("LIVE_API_STORAGE=drive")
+    values = {
+        "LIVE_API_DRIVE_CLIENT_ID": client_id,
+        "LIVE_API_DRIVE_CLIENT_SECRET": client_secret,
+        "LIVE_API_DRIVE_REFRESH_TOKEN": refresh_token,
+        "LIVE_API_STORAGE": "drive",
+    }
+    # Windows DPAPI binds the encrypted file to the current Windows account.
+    powershell = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$values = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$encrypted = @{}
+foreach ($entry in $values.PSObject.Properties) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes([string]$entry.Value)
+    $cipher = [Security.Cryptography.ProtectedData]::Protect(
+        $bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $encrypted[$entry.Name] = [Convert]::ToBase64String($cipher)
+}
+$encrypted | ConvertTo-Json -Compress
+'''
+    encrypted = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", powershell],
+        input=json.dumps(values), text=True, capture_output=True, check=True,
+    ).stdout
+    output_env.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    fd = os.open(output_env, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(encrypted)
+        os.chmod(output_env, 0o600)
+    except BaseException:
+        output_env.unlink(missing_ok=True)
+        raise
+    print("Autorização concluída. Valores criptografados para esta conta Windows: " + str(output_env))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-secrets", type=Path, required=True)
-    authorize(parser.parse_args().client_secrets)
+    parser.add_argument("--output-env", type=Path, required=True,
+                        help="Arquivo novo criptografado com DPAPI para as variáveis da Render")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="Mostra a URL OAuth em vez de abrir o navegador padrão")
+    args = parser.parse_args()
+    authorize(args.client_secrets, args.output_env, open_browser=not args.no_browser)
