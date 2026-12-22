@@ -34,6 +34,7 @@ def _setup_table(engine):
         IdTempoFim INTEGER,
         DuracaoSegundos INTEGER,
         StatusExecucao TEXT,
+        OrigemExecucao TEXT NOT NULL DEFAULT 'AUTOMATICA',
         StatusGateway TEXT,
         QtdJobsExecutados INTEGER,
         QtdJobsSucesso INTEGER,
@@ -146,6 +147,23 @@ class TestStartExecution:
             ).fetchone()
             assert row[0] == today
             assert row[1] == today
+
+    def test_execution_origin(self):
+        engine = _make_engine()
+        _setup_table(engine)
+        logger = ExecutionLogger(engine)
+        automatic_id = logger.start_execution("TENANT_X")
+        manual_id = logger.start_execution("TENANT_X", "MANUAL")
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT IdLogExecucao, OrigemExecucao FROM tbInfra_LogCargaExecucao ORDER BY IdLogExecucao")
+            ).fetchall()
+        assert rows == [(automatic_id, "AUTOMATICA"), (manual_id, "MANUAL")]
+
+    def test_rejects_invalid_origin(self):
+        logger = ExecutionLogger(_make_engine())
+        with pytest.raises(ValueError, match="Origem"):
+            logger.start_execution("TENANT_X", "OUTRA")
 
 
 # ============================================================================

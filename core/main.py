@@ -1055,7 +1055,7 @@ def run_manual_tenant_pipeline(
 
         engine = get_db_engine()
         execution_logger = ExecutionLogger(engine)
-        execution_id = execution_logger.start_execution(tenant_id)
+        execution_id = execution_logger.start_execution(tenant_id, "MANUAL")
 
         try:
             rows, details, proc_names, failed_jobs = run_tenant_pipeline(**options)

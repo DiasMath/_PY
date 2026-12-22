@@ -108,7 +108,7 @@ def _process_tenant(tenant_id: str) -> dict:
         try:
             engine = get_db_engine()
             execution_logger = ExecutionLogger(engine)
-            execution_id = execution_logger.start_execution(tenant_id)
+            execution_id = execution_logger.start_execution(tenant_id, "AUTOMATICA")
         except Exception as e:
             log.warning(f"⚠️ Não foi possível inicializar ExecutionLogger para {tenant_id}: {e}")
 

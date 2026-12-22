@@ -126,7 +126,8 @@ O Datamat possui um sistema completo de monitoramento de execuções noturnas, i
 | `IdTempoFim` | INT | Data de fim em formato YYYYMMDD (para Power BI) |
 | `DuracaoSegundos` | INT | Duração total em segundos |
 | `StatusExecucao` | VARCHAR(20) | Status: `RUNNING`, `OK`, `ERROR`, `PARTIAL` |
-| `StatusGateway` | VARCHAR(50) | Status gateway: `OK`, `FAILED`, `NOT_CONFIGURED`, `API_ERROR`, `PENDING` |
+| `OrigemExecucao` | VARCHAR(20) | `AUTOMATICA` (rotina noturna) ou `MANUAL` (CLI completo) |
+| `StatusGateway` | VARCHAR(50) | Status gateway: `OK`, `FAILED`, `NOT_CONFIGURED`, `API_ERROR`, `PENDING`, `NOT_CHECKED` |
 | `QtdJobsExecutados` | INT | Total de jobs executados |
 | `QtdJobsSucesso` | INT | Jobs com sucesso |
 | `QtdJobsFalha` | INT | Jobs que falharam |
@@ -137,12 +138,14 @@ O Datamat possui um sistema completo de monitoramento de execuções noturnas, i
 
 ### 7.3 Fluxo de Execução
 
-1. **Início**: `ExecutionLogger.start_execution(tenant_id)` → Cria registro com status `RUNNING`
+1. **Início**: `ExecutionLogger.start_execution(tenant_id, origem)` → Cria registro com status `RUNNING` e origem `AUTOMATICA` ou `MANUAL`
 2. **Pipeline**: Execução das procedures e jobs de ingestão
 3. **Gateway**: Verificação automática do status do Power BI Gateway
 4. **Fim**: `ExecutionLogger.finish_execution()` → Atualiza registro com status final (`OK`, `ERROR`, `PARTIAL`)
 
 O comando `python -m core.main <TENANT>` também registra uma execução completa nessa tabela. O status é `OK` somente se todos os jobs e procedures terminarem sem falha; caso contrário, é `PARTIAL` ou `ERROR`. A execução manual marca `StatusGateway = NOT_CHECKED`, pois o refresh do modelo semântico é independente da carga do MySQL. Comandos com `--jobs`, `--preview`, `--export` ou `--procs-only` não criam uma linha de carga completa, para não atualizar indevidamente a medida de frescor do painel.
+
+Antes de publicar esta versão em outro banco, execute `python scripts/migrate_execution_origin.py <TENANT>` para criar `OrigemExecucao`. O valor padrão `AUTOMATICA` classifica o histórico anterior; cargas manuais registradas retroativamente podem ser marcadas com `--manual-id <ID>`.
 
 ### Configuração Power BI
 

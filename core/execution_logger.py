@@ -118,24 +118,28 @@ class ExecutionLogger:
         self._circuit_failures = 0
         self._circuit_open = False
 
-    def start_execution(self, tenant_id: str) -> int:
+    def start_execution(self, tenant_id: str, origem: str = "AUTOMATICA") -> int:
         """
         Cria um registro de execução e retorna o ID gerado.
         
         Args:
             tenant_id: Identificador do cliente/tenant.
+            origem: 'AUTOMATICA' ou 'MANUAL'.
             
         Returns:
             ID do registro criado (IdLogExecucao).
         """
+        if origem not in ("AUTOMATICA", "MANUAL"):
+            raise ValueError("Origem da execução inválida")
+
         table = self._get_full_table_name()
         now = datetime.now()
         id_tempo = int(now.strftime("%Y%m%d"))
         data_inicio = now.strftime("%Y-%m-%d %H:%M:%S")
         
         sql = text(f"""
-            INSERT INTO {table} (IdCliente, DataInicio, IdTempoInicio, IdTempoRegistro, StatusExecucao)
-            VALUES (:tenant, :data_inicio, :id_tempo_inicio, :id_tempo_registro, 'RUNNING')
+            INSERT INTO {table} (IdCliente, DataInicio, IdTempoInicio, IdTempoRegistro, StatusExecucao, OrigemExecucao)
+            VALUES (:tenant, :data_inicio, :id_tempo_inicio, :id_tempo_registro, 'RUNNING', :origem)
         """)
         
         with self.engine.begin() as conn:
@@ -143,7 +147,8 @@ class ExecutionLogger:
                 "tenant": tenant_id,
                 "data_inicio": data_inicio,
                 "id_tempo_inicio": id_tempo,
-                "id_tempo_registro": id_tempo
+                "id_tempo_registro": id_tempo,
+                "origem": origem,
             })
             execution_id = result.lastrowid
         

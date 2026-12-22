@@ -108,7 +108,7 @@ O arquivo principal de orquestração aceita os seguintes argumentos via linha d
     ```bash
     python -m core.main LOJAJUNTOS
 
-    # Carga manual completa: registra início, fim e status em tbInfra_LogCargaExecucao.
+    # Carga manual completa: registra início, fim, status e OrigemExecucao=MANUAL.
     # Para aparecer no Power BI em modo Import, atualize o modelo semântico depois da carga.
     ```
 

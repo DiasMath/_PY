@@ -199,7 +199,7 @@ class TestProcessTenantExecutionLogger:
         mock_logger = MockLogger.return_value
         mock_logger.start_execution.return_value = 1
         result = _process_tenant("TEST_TENANT")
-        mock_logger.start_execution.assert_called_once_with("TEST_TENANT")
+        mock_logger.start_execution.assert_called_once_with("TEST_TENANT", "AUTOMATICA")
         mock_logger.finish_execution.assert_called_once()
         mock_logger.update_gateway_status.assert_called_once_with(1, "PENDING")
         assert result["gateway_status"] == "PENDING"

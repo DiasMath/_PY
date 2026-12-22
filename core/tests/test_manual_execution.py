@@ -36,12 +36,13 @@ def test_full_manual_run_records_result(
     assert main.run_manual_tenant_pipeline("TEST") == result
 
     with execution_db.connect() as conn:
-        rows = conn.execute(text("SELECT IdCliente, DataInicio, DataFim, StatusExecucao, StatusGateway, "
+        rows = conn.execute(text("SELECT IdCliente, DataInicio, DataFim, StatusExecucao, StatusGateway, OrigemExecucao, "
                                  "QtdJobsExecutados, QtdJobsSucesso, QtdJobsFalha, QtdProceduresExecutadas "
                                  "FROM tbInfra_LogCargaExecucao")).fetchall()
     assert len(rows) == 1
-    tenant, started, finished, status, gateway, n_jobs, n_success, n_failure, n_procs = rows[0]
+    tenant, started, finished, status, gateway, origin, n_jobs, n_success, n_failure, n_procs = rows[0]
     assert tenant == "TEST" and started and finished
+    assert origin == "MANUAL"
     assert (status, gateway, n_jobs, n_success, n_failure, n_procs) == (
         expected_status, "NOT_CHECKED", jobs, successes, failures, procedures
     )
