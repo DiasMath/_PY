@@ -143,7 +143,36 @@ O Datamat possui um sistema completo de monitoramento de execuções noturnas, i
 3. **Gateway**: Verificação automática do status do Power BI Gateway
 4. **Fim**: `ExecutionLogger.finish_execution()` → Atualiza registro com status final (`OK`, `ERROR`, `PARTIAL`)
 
-O comando `python -m core.main <TENANT>` também registra uma execução completa nessa tabela. O status é `OK` somente se todos os jobs e procedures terminarem sem falha; caso contrário, é `PARTIAL` ou `ERROR`. A execução manual marca `StatusGateway = NOT_CHECKED`, pois o refresh do modelo semântico é independente da carga do MySQL. Comandos com `--jobs`, `--preview`, `--export` ou `--procs-only` não criam uma linha de carga completa, para não atualizar indevidamente a medida de frescor do painel.
+O comando `python -m core.main <TENANT>` também registra uma execução completa nessa tabela. O status é `OK` somente se todos os jobs e procedures terminarem sem falha; caso contrário, é `PARTIAL` ou `ERROR`. A execução manual marca `StatusGateway = NOT_CHECKED`; esse campo **não muda automaticamente** quando o Power BI faz o refresh. Comandos com `--jobs`, `--preview`, `--export` ou `--procs-only` não criam uma linha de carga completa, para não atualizar indevidamente a medida de frescor do painel.
+
+#### Após uma carga manual completa (LOJAJUNTOS)
+
+1. Confira no log que a carga e as procedures terminaram e encontre a linha correspondente:
+
+   ```sql
+   SELECT IdLogExecucao, DataFim, StatusExecucao, StatusGateway
+   FROM LOJAJUNTOS_DW.tbInfra_LogCargaExecucao
+   WHERE IdCliente = 'LOJAJUNTOS' AND OrigemExecucao = 'MANUAL'
+   ORDER BY IdLogExecucao DESC
+   LIMIT 1;
+   ```
+
+2. No histórico de refresh do **modelo semântico** no Power BI, confirme que a execução terminou como `Completed` **depois** de `DataFim` dessa carga. Compare os horários no mesmo fuso: o histórico da API Power BI usa UTC, enquanto `DataFim` é gravado no horário local do servidor. Gateway disponível, sozinho, não confirma que o modelo foi atualizado.
+3. Somente após essa confirmação, substitua `<ID_DA_CARGA>` pelo ID obtido no passo 1 e marque **essa linha** como confirmada:
+
+   ```sql
+   UPDATE LOJAJUNTOS_DW.tbInfra_LogCargaExecucao
+   SET StatusGateway = 'OK'
+   WHERE IdLogExecucao = <ID_DA_CARGA>
+     AND IdCliente = 'LOJAJUNTOS'
+     AND OrigemExecucao = 'MANUAL'
+     AND StatusExecucao = 'OK'
+     AND StatusGateway = 'NOT_CHECKED';
+   ```
+
+4. Como `Infra Log Carga Execução` está em modo **Import**, faça outro refresh do modelo depois desse `UPDATE`. Confira que `[Motor | IdTempo Ultima Carga]` passou a mostrar o `IdTempoFim` da carga confirmada. Sem esse segundo refresh, o modelo ainda lê o `StatusGateway` antigo.
+
+Se não houve refresh `Completed` posterior à carga, mantenha `NOT_CHECKED` e investigue ou refaça o refresh antes de marcar `OK`. Esse procedimento manual é necessário no fluxo atual; o CLI não confirma nem atualiza o gateway automaticamente.
 
 Antes de publicar esta versão em outro banco, execute `python scripts/migrate_execution_origin.py <TENANT>` para criar `OrigemExecucao`. O valor padrão `AUTOMATICA` classifica o histórico anterior; cargas manuais registradas retroativamente podem ser marcadas com `--manual-id <ID>`.
 
@@ -187,7 +216,7 @@ Uma medida está disponível em `powerbi/templates/medidas_log.json` para monito
 
 - **Data Atualização Painel**: Retorna data/hora da última execução com `StatusExecucao = OK`. **Não** depende do `StatusGateway`.
 
-**Semântica do gateway (importante):** O painel não exibe se o gateway rodou. Como a carga termina ~21:30 e o refresh do Fabric roda às 22:00, exigir `StatusGateway = OK` na medida criaria um loop: a linha ficaria `PENDING` até o recheck das 22:30 e o painel mostraria a data de ontem durante todo o dia. Por isso o BI usa somente a data da última carga OK. O status do gateway (rodou/falhou) é reportado **apenas no Telegram às 22:30** — se o refresh não rodou, o operador vê na mensagem e averigua.
+**Medidas no `model.bim` de LOJAJUNTOS:** `[Data Atualização Painel]` usa a última carga `OK` independentemente de `StatusGateway`. Já `[Motor | IdTempo Ultima Carga]`, usada por medidas de estoque e churn, prioriza a última carga `OK` com `StatusGateway = OK` e só recorre à última carga `OK` sem esse filtro quando não existe nenhuma carga confirmada. Por isso uma carga manual recente com `NOT_CHECKED` pode atualizar a data exibida, mas deixar essas outras medidas ancoradas numa carga anterior. O recheck noturno atualiza a tabela MySQL após o refresh agendado; como o log é importado no modelo, essa mudança só aparece em um refresh posterior.
 
 ### 7.6 Alertas
 
