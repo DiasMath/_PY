@@ -987,7 +987,9 @@ def run_tenant_pipeline(
 
         # 5. Execução de Procedures (DW)
         if procs_only or not (job_names or preview or export):
-            if PROCS:
+            if failed_jobs and not procs_only:
+                log.warning("Procedures do DW não executadas: há jobs de STG com falha.")
+            elif PROCS:
                 log.info("Iniciando execução das procedures do DW...")
                 for group in PROCS:
                     for proc_config in group:

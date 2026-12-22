@@ -120,3 +120,46 @@ def test_failed_dw_procedure_cannot_report_success(monkeypatch):
     assert rows == -1
     assert "dw" in details["error"]
     assert procedures == [] and failed_jobs == []
+
+
+def test_failed_sequential_stg_job_skips_dw(monkeypatch):
+    job = SimpleNamespace(name="stg", type="file", auth=None, parallel=False, map_id="map_stg")
+    modules = {
+        "tenants.TEST.pipelines.jobs": SimpleNamespace(JOBS=[job], PROCS=[[{"name": "dw"}]]),
+        "tenants.TEST.pipelines.mappings": SimpleNamespace(MAPPINGS={"map_stg": Mock()}),
+    }
+    monkeypatch.setattr(main, "load_tenant_env_sandbox", lambda tenant: (lambda: None, True))
+    monkeypatch.setattr(main, "setup_tenant_logger", lambda tenant: None)
+    monkeypatch.setattr(main.importlib, "import_module", lambda name: modules[name])
+    monkeypatch.setattr(main, "get_db_engine", lambda: Mock())
+    datamat = Mock()
+    monkeypatch.setattr(main, "DataMat", lambda **kwargs: datamat)
+    monkeypatch.setattr(main, "_execute_single_job", lambda **kwargs: (
+        None, {"job": "stg", "error": "extração incompleta", "attempts": 1}, True, 0
+    ))
+
+    rows, details, procedures, failed_jobs = main.run_tenant_pipeline("TEST")
+
+    assert rows == 0 and details == [] and procedures == []
+    assert failed_jobs[0]["job"] == "stg"
+    datamat.run_dw_procedure.assert_not_called()
+
+
+def test_procs_only_still_runs_dw(monkeypatch):
+    modules = {
+        "tenants.TEST.pipelines.jobs": SimpleNamespace(JOBS=[], PROCS=[[{"name": "dw"}]]),
+        "tenants.TEST.pipelines.mappings": SimpleNamespace(MAPPINGS={}),
+    }
+    monkeypatch.setattr(main, "load_tenant_env_sandbox", lambda tenant: (lambda: None, True))
+    monkeypatch.setattr(main, "setup_tenant_logger", lambda tenant: None)
+    monkeypatch.setattr(main.importlib, "import_module", lambda name: modules[name])
+    monkeypatch.setattr(main, "get_db_engine", lambda: Mock())
+    datamat = Mock()
+    datamat.run_dw_procedure.return_value = True
+    monkeypatch.setattr(main, "DataMat", lambda **kwargs: datamat)
+
+    rows, details, procedures, failed_jobs = main.run_tenant_pipeline("TEST", procs_only=True)
+
+    assert rows == 0 and details == [] and failed_jobs == []
+    assert procedures == ["dw"]
+    datamat.run_dw_procedure.assert_called_once_with({"name": "dw"})

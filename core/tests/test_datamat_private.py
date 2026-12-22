@@ -116,6 +116,22 @@ class TestExtract:
         with pytest.raises(DataExtractionError):
             dm._extract(adapter, "TestJob")
 
+    def test_min_rows_rejects_empty_api_result(self):
+        dm, _, _ = _make_datamat_with_mock_strategy()
+        adapter = Mock()
+        adapter.extract_raw.return_value = []
+
+        with pytest.raises(DataExtractionError, match="mínimo esperado: 1"):
+            dm._extract_and_transform(adapter, _make_job(type="api", min_rows=1), None, "TestJob")
+
+    def test_empty_result_remains_valid_when_allowed(self):
+        dm, _, _ = _make_datamat_with_mock_strategy()
+        adapter = Mock()
+        adapter.extract_raw.return_value = []
+
+        result = dm._extract_and_transform(adapter, _make_job(type="api"), None, "TestJob")
+        assert result.empty
+
 
 # ============================================================================
 # 2. _normalize_data

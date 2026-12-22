@@ -217,6 +217,13 @@ class DataMat:
         # 1. Extração
         raw_data = self._extract(adapter, job_name)
 
+        min_rows = getattr(job_config, "min_rows", 0)
+        if min_rows and (raw_data is None or len(raw_data) < min_rows):
+            raise DataExtractionError(
+                f"[{job_name}] Extração incompleta: {0 if raw_data is None else len(raw_data)} "
+                f"registros recebidos; mínimo esperado: {min_rows}."
+            )
+
         # Verifica se há dados
         if raw_data is None or (isinstance(raw_data, pd.DataFrame) and raw_data.empty) or (isinstance(raw_data, list) and not raw_data):
             self.log.warning(f"[{job_name}] Extração não retornou dados. Pulando transformações.")

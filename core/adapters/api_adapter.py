@@ -291,7 +291,7 @@ class APISourceAdapter:
                         rec_hash = hashlib.md5(json.dumps(record, sort_keys=True).encode()).hexdigest()
                         consolidated_data[f"__no_id_{rec_hash}"] = record
                 else:
-                    log.warning(f"Registro ignorado pois não é um dicionário: {record}")
+                    raise DataExtractionError("Listagem da API contém registro inválido.")
             # -------------------------
 
             # Se for passagem única, retorna direto sem lógica de estabilização
@@ -351,11 +351,7 @@ class APISourceAdapter:
                 log.error(f"Falha crítica ao buscar a página {page_num}: {e}. Corpo: {error_payload}", exc_info=False)
                 raise DataExtractionError(f"Falha na requisição da página {page_num}") from e
             
-            page_data = self._get_data_from_payload(payload, target_data_path)
-            
-            if not isinstance(page_data, list):
-                log.error(f"⛔ Formato de dados inesperado (não é uma lista). Encerrando. Payload: {payload}")
-                break
+            page_data = self._get_data_from_payload(payload, target_data_path, expect_list=True)
 
             num_records = len(page_data)
             all_rows.extend(page_data)
@@ -388,7 +384,9 @@ class APISourceAdapter:
                 delay_seconds = self.delay_between_pages_ms / 1000
                 log.info(f"   -> Aguardando {delay_seconds:.2f}s antes da próxima página...")
                 time.sleep(delay_seconds)
-                
+        else:
+            raise DataExtractionError(f"Limite de {max_pages} páginas atingido antes do fim da extração.")
+
         return all_rows
 
     def _fetch_parent_child_pages(self, params_override: Dict) -> List[Dict]:
@@ -486,7 +484,9 @@ class APISourceAdapter:
                     detail_url = f"{self.full_endpoint_url}/{item_id}"
                     response = self._make_request(detail_url, params={}, rate_limiter=self._enrich_rate_limiter)
                     enriched_list = self._get_data_from_payload(response.json(), self.detail_data_path)
-                    return enriched_list[0] if enriched_list else None
+                    if not enriched_list or not isinstance(enriched_list[0], dict):
+                        raise DataExtractionError(f"Detalhe vazio ou inválido para ID {item_id}.")
+                    return enriched_list[0]
                 except AuthenticationError:
                     raise
                 except Exception as e:
@@ -495,21 +495,17 @@ class APISourceAdapter:
                         log.warning(f"⚠️ Tentativa 1 falhou ao enriquecer ID {item_id}: {e}. Retry em 2s...")
                         time.sleep(2)
             log.error(f"Falha ao enriquecer ID {item_id}: {last_error}")
-            return None
+            raise DataExtractionError(f"Falha ao enriquecer ID {item_id}.") from last_error
 
     def _enrich_data_raw(self, raw_data: List[Dict]) -> List[Dict]:
         """Versão do enriquecimento que opera sobre a lista de dicionários brutos."""
-        if not raw_data or self.id_key not in raw_data[0]:
-            # Se a chave configurada não existe nos dados, não podemos enriquecer por ID
-            if raw_data and isinstance(raw_data[0], dict):
-                log.warning(f"Chave '{self.id_key}' não encontrada nos dados para enriquecimento. Pulando.")
+        if not raw_data:
             return raw_data
-        
-        ids_to_fetch = list(set(item[self.id_key] for item in raw_data if self.id_key in item))
 
-        if not ids_to_fetch:
-            log.warning("Nenhum ID único encontrado para enriquecer.")
-            return raw_data
+        if any(not isinstance(item, dict) or item.get(self.id_key) is None for item in raw_data):
+            raise DataExtractionError(f"Registro sem '{self.id_key}' na listagem para enriquecimento.")
+
+        ids_to_fetch = list(dict.fromkeys(item[self.id_key] for item in raw_data))
             
         log.info(f"🔎 Enriquecendo {len(ids_to_fetch)} registos com estratégia '{self.enrichment_strategy}'...")
         enriched_rows: List[Dict] = []
@@ -524,10 +520,11 @@ class APISourceAdapter:
                 detail = self._enrich_one_detail(item_id)
                 if detail: enriched_rows.append(detail)
         
-        if not enriched_rows:
-            log.warning("Nenhum registo foi enriquecido com sucesso.")
-            return raw_data # Retorna os dados originais se o enriquecimento falhar
-            
+        if len(enriched_rows) != len(ids_to_fetch):
+            raise DataExtractionError(
+                f"Enriquecimento incompleto: {len(enriched_rows)} de {len(ids_to_fetch)} detalhes recebidos."
+            )
+
         return enriched_rows
     
     def _get_first_page_params(self, base_params: Dict) -> Dict:
@@ -545,7 +542,7 @@ class APISourceAdapter:
             return next_params
         return None
 
-    def _get_data_from_payload(self, payload: Any, path: Optional[str]) -> Any:
+    def _get_data_from_payload(self, payload: Any, path: Optional[str], *, expect_list: bool = False) -> List[Dict]:
         """
         Extrai os dados do payload de forma robusta. 
         """
@@ -554,14 +551,21 @@ class APISourceAdapter:
         if path:
             try:
                 for key in path.split('.'):
-                    # Se encontrarmos uma lista no meio do caminho, paramos.
-                    if isinstance(data, list):
-                        log.warning(f"Tentativa de acessar chave '{key}' dentro de uma Lista no path '{path}'. Retornando vazio.")
-                        return []
+                    if not isinstance(data, dict):
+                        raise DataExtractionError(f"Caminho de dados '{path}' inválido no payload.")
                     data = data[key]
-            except (KeyError, TypeError, IndexError):
-                log.warning(f"Caminho de dados '{path}' não encontrado no payload.")
-                return []
+            except KeyError as exc:
+                raise DataExtractionError(f"Caminho de dados '{path}' não encontrado no payload.") from exc
+
+        if expect_list:
+            if not path and isinstance(data, dict):
+                for key in ("data", "items", "results", "content"):
+                    if key in data:
+                        data = data[key]
+                        break
+            if not isinstance(data, list):
+                raise DataExtractionError("Listagem da API não contém uma lista de registros.")
+            return data
         
         if isinstance(data, dict):
             for key in ("data", "items", "results", "content"):
@@ -572,5 +576,4 @@ class APISourceAdapter:
         if isinstance(data, list):
             return data
 
-        log.warning(f"Payload não pôde ser processado em uma lista de registros. Payload: {payload}")
-        return []
+        raise DataExtractionError("Payload da API não pôde ser processado em registros.")

@@ -327,7 +327,7 @@ class TestProcessPoolIntegration:
 
         mock_jobs_mod = Mock()
         mock_jobs_mod.JOBS = []
-        mock_jobs_mod.PROCS = []
+        mock_jobs_mod.PROCS = [[{"name": "dw_after_stg"}]]
         mock_mappings_mod = Mock()
         mock_mappings_mod.MAPPINGS = {}
         mock_importlib.import_module.side_effect = [mock_jobs_mod, mock_mappings_mod]
@@ -348,6 +348,8 @@ class TestProcessPoolIntegration:
 
         assert len(stg_results) == 1
         assert stg_results[0] == ("Job", 10, 5, 0)
+        assert proc_names == ["dw_after_stg"]
+        mock_dm.return_value.run_dw_procedure.assert_called_once_with({"name": "dw_after_stg"})
 
     @patch('core.main._parallel_job_worker')
     @patch('core.main._preprocess_job_config')
@@ -375,7 +377,7 @@ class TestProcessPoolIntegration:
 
         mock_jobs_mod = Mock()
         mock_jobs_mod.JOBS = []
-        mock_jobs_mod.PROCS = []
+        mock_jobs_mod.PROCS = [[{"name": "dw_after_stg"}]]
         mock_mappings_mod = Mock()
         mock_mappings_mod.MAPPINGS = {}
         mock_importlib.import_module.side_effect = [mock_jobs_mod, mock_mappings_mod]
@@ -397,6 +399,8 @@ class TestProcessPoolIntegration:
 
         assert len(failed_jobs) == 1
         assert failed_jobs[0]["error"] == "DB error"
+        assert proc_names == []
+        mock_dm.return_value.run_dw_procedure.assert_not_called()
 
     @patch('core.main._parallel_job_worker')
     @patch('core.main._preprocess_job_config')

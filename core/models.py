@@ -61,6 +61,9 @@ class Job:
     delete_insert: bool = False  
         # Se True, executa um DELETE total antes do INSERT (pode fazer rollback, mais seguro que TRUNCATE).
 
+    min_rows: int = 0
+        # Mínimo de registros brutos esperados; 0 permite uma extração vazia legítima.
+
     parallel: bool = False
         # Se True, este job pode rodar em paralelo com outros jobs que também tenham parallel=True.
         # Suportado APENAS para type='file' ou type='db', pois não possuem rate limit externo.

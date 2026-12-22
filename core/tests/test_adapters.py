@@ -409,7 +409,7 @@ class TestGoogleSheetsAdapter:
     @patch('core.adapters.google_sheets_adapter.adapter_utils.get_google_credentials')
     @patch('core.adapters.google_sheets_adapter.adapter_utils.build_google_service')
     @patch('core.adapters.google_sheets_adapter.FileSourceAdapter')
-    def test_extract_with_download(self, mock_file, mock_build, mock_get_creds):
+    def test_extract_with_download(self, mock_file, mock_build, mock_get_creds, tmp_path):
         """Testa modo download exporta e retorna DataFrame."""
         # Mock do service Google Sheets
         mock_service = Mock()
@@ -430,13 +430,11 @@ class TestGoogleSheetsAdapter:
             credentials_path='creds.json',
             spreadsheet_id='abc123',
             sheet_range='Sheet1!A1:Z1000',
-            destination_path='/data/planilha.csv'
+            destination_path=str(tmp_path / 'planilha.csv')
         )
         
-        with tempfile.TemporaryDirectory():
-            result = adapter._extract_with_download()
-            
-            assert isinstance(result, pd.DataFrame)
+        result = adapter._extract_with_download()
+        assert isinstance(result, pd.DataFrame)
     def test_get_sheet_name_from_range(self):
         """Testa extração do nome da aba do range."""
         with patch('core.adapters.google_sheets_adapter.adapter_utils.get_google_credentials'), \
@@ -974,6 +972,48 @@ class TestAPISourceAdapter:
         result = adapter._fetch_all_pages()
         
         assert len(result) == 2
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
+    @patch.object(APISourceAdapter, '_make_request')
+    @pytest.mark.parametrize('payload', [
+        {'error': 'resposta incompleta'},
+        {'data': {'id': 1}},
+    ])
+    def test_fetch_all_pages_rejects_invalid_payload(self, mock_request, payload):
+        mock_request.return_value.json.return_value = payload
+        adapter = APISourceAdapter(endpoint='test', data_path='data')
+
+        with pytest.raises(DataExtractionError):
+            adapter._fetch_all_pages()
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
+    @patch.object(APISourceAdapter, '_make_request')
+    def test_fetch_all_pages_rejects_partial_result_after_valid_page(self, mock_request):
+        first = Mock()
+        first.json.return_value = {'data': [{'id': 1}, {'id': 2}]}
+        second = Mock()
+        second.json.return_value = {'error': 'resposta incompleta'}
+        mock_request.side_effect = [first, second]
+        adapter = APISourceAdapter(
+            endpoint='test', data_path='data',
+            paging={'mode': 'page', 'page_param': 'pagina', 'size_param': 'limite', 'size': 2}
+        )
+
+        with pytest.raises(DataExtractionError):
+            adapter._fetch_all_pages()
+        assert mock_request.call_count == 2
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com', 'API_MAX_PAGES': '1'})
+    @patch.object(APISourceAdapter, '_make_request')
+    def test_fetch_all_pages_rejects_truncated_pagination(self, mock_request):
+        mock_request.return_value.json.return_value = {'data': [{'id': 1}, {'id': 2}]}
+        adapter = APISourceAdapter(
+            endpoint='test', data_path='data',
+            paging={'mode': 'page', 'page_param': 'pagina', 'size_param': 'limite', 'size': 2}
+        )
+
+        with pytest.raises(DataExtractionError, match='Limite de 1 páginas'):
+            adapter._fetch_all_pages()
     @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
     @patch.object(APISourceAdapter, '_fetch_all_pages')
     def test_fetch_parent_child_pages(self, mock_fetch):
@@ -1036,6 +1076,33 @@ class TestAPISourceAdapter:
         result = adapter._enrich_data_raw(raw_data)
         
         assert len(result) == 3
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
+    @patch.object(APISourceAdapter, '_enrich_one_detail')
+    def test_enrich_data_rejects_missing_detail(self, mock_detail):
+        mock_detail.side_effect = [{'id': 1}, None]
+        adapter = APISourceAdapter(endpoint='test', enrich_by_id=True)
+
+        with pytest.raises(DataExtractionError, match='Enriquecimento incompleto'):
+            adapter._enrich_data_raw([{'id': 1}, {'id': 2}])
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
+    def test_enrich_data_rejects_missing_id(self):
+        adapter = APISourceAdapter(endpoint='test', enrich_by_id=True)
+
+        with pytest.raises(DataExtractionError, match="sem 'id'"):
+            adapter._enrich_data_raw([{'id': 1}, {'nome': 'sem id'}])
+
+    @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
+    @patch('core.adapters.api_adapter.time.sleep')
+    def test_empty_detail_response_fails_job(self, mock_sleep):
+        adapter = APISourceAdapter(endpoint='test', detail_data_path='data')
+        adapter._make_request = Mock()
+        adapter._make_request.return_value.json.return_value = {'data': []}
+
+        with pytest.raises(DataExtractionError, match='Falha ao enriquecer ID 123'):
+            adapter._enrich_one_detail(123)
+        assert adapter._make_request.call_count == 2
     def test_rate_limiter_wait(self):
         """Testa RateLimiter.wait() não falha."""
         limiter = _RateLimiter(requests_per_minute=60)
@@ -1122,9 +1189,10 @@ class TestAPISourceAdapter:
         )
         adapter._fetch_all_pages = mock_fetch
         
-        result = adapter.extract_raw()
+        with patch.object(adapter, '_enrich_one_detail', side_effect=lambda item_id: {'id': item_id}):
+            result = adapter.extract_raw()
         
-        assert isinstance(result, list)
+        assert result == [{'id': 1}, {'id': 2}]
     @patch.dict(os.environ, {'API_BASE_URL': 'https://api.test.com'})
     def test_inherit_from_parent_config(self):
         """Testa que inherit_from_parent é configurado corretamente."""
