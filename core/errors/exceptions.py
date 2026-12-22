@@ -28,6 +28,12 @@ class AuthenticationError(DataMatError):
     """
     pass
 
+
+class InvalidGrantError(AuthenticationError):
+    """O provedor rejeitou o refresh token OAuth2; requer reautorização."""
+
+    pass
+
 # --- Erros de Processamento de Dados ---
 
 class DataExtractionError(DataMatError):

@@ -11,6 +11,7 @@ import time
 import logging
 import os
 import json
+import re
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from core.alerts import send_telegram_text
 from core.env import load_global_env, cleanup_old_logs
 from core.execution_logger import ExecutionLogger
 from core.powerbi.secret_monitor import check_pbi_secret_expiry
+from core.errors.exceptions import InvalidGrantError
 
 # --- CONFIGURAÇÃO DE LOG ---
 log_dir = ROOT_DIR / "nightly_logs"
@@ -84,6 +86,10 @@ def _process_tenant(tenant_id: str) -> dict:
         if failed_checks:
             duration = time.time() - tenant_start
             failed_names = [f"{r.name}: {r.detail}" for r in failed_checks]
+            invalid_grant = any(
+                r.name == "auth_health" and getattr(r, "error_code", None) == "invalid_grant"
+                for r in failed_checks
+            )
             log.warning(f"⚠️ Validate falhou para {tenant_id}: {'; '.join(failed_names)}")
             return {
                 "tenant_id": tenant_id,
@@ -95,6 +101,7 @@ def _process_tenant(tenant_id: str) -> dict:
                 "duration": duration,
                 "status": "SKIP",
                 "gateway_status": "NOT_CHECKED",
+                "error_code": "invalid_grant" if invalid_grant else None,
             }
 
         # --- Inicializa ExecutionLogger ---
@@ -116,6 +123,11 @@ def _process_tenant(tenant_id: str) -> dict:
         # --- Execução do pipeline ---
         rows, details, proc_names, failed_jobs = run_tenant_pipeline(tenant_id)
         duration = time.time() - tenant_start
+        pipeline_error = details.get("error") if isinstance(details, dict) else None
+        error_code = details.get("error_code") if isinstance(details, dict) else None
+        if any(isinstance(job, dict) and job.get("error_code") == "invalid_grant"
+               for job in failed_jobs or []):
+            error_code = "invalid_grant"
         
         # --- Calcula métricas ---
         qtd_jobs_executados = len(details) if isinstance(details, (list, tuple)) else 0
@@ -124,7 +136,7 @@ def _process_tenant(tenant_id: str) -> dict:
         qtd_procs = len(proc_names) if proc_names else 0
         
         # Determina status baseado nas métricas
-        if rows == -1:
+        if rows == -1 or error_code == "invalid_grant":
             pipeline_status = "ERROR"
         elif qtd_jobs_falha > 0:
             pipeline_status = "PARTIAL"
@@ -159,7 +171,8 @@ def _process_tenant(tenant_id: str) -> dict:
             "details": details,
             "proc_names": proc_names,
             "failed_jobs": failed_jobs,
-            "error": None,
+            "error": pipeline_error or ("Refresh token rejeitado (invalid_grant)" if error_code else None),
+            "error_code": error_code,
             "duration": duration,
             "status": pipeline_status,
             "gateway_status": gateway_status,
@@ -181,6 +194,7 @@ def _process_tenant(tenant_id: str) -> dict:
             "proc_names": [],
             "failed_jobs": [],
             "error": str(e),
+            "error_code": "invalid_grant" if isinstance(e, InvalidGrantError) else None,
             "duration": duration,
             "status": "ERROR",
             "gateway_status": "NOT_CHECKED",
@@ -342,6 +356,28 @@ def _wait_until_2230():
         log.info("⏰ Já passou das 22:30, verificando gateway imediatamente.")
 
 
+def _send_invalid_grant_alert(tenant_id: str, status: str) -> None:
+    """Avisa o operador sem incluir a resposta OAuth ou dados do token."""
+    safe_tenant = re.sub(r"[^A-Za-z0-9_-]", "_", tenant_id)
+    effect = "Carga pulada" if status == "SKIP" else "Carga interrompida"
+    message = (
+        "🚨 OAuth2: reautorização necessária\n"
+        f"Tenant: {safe_tenant}\n"
+        f"Horário: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}\n"
+        f"{effect}: refresh token rejeitado (invalid_grant).\n"
+        f"Reautorizar: python scripts/oauth2_setup.py {safe_tenant}\n"
+        f"Validar: python -m core.tests.run_tests {safe_tenant} --test complete"
+    )
+    try:
+        sent = send_telegram_text(message, parse_mode=None)
+        if sent:
+            log.info("Alerta invalid_grant enviado para %s", safe_tenant)
+        else:
+            log.warning("Falha no envio do alerta invalid_grant para %s", safe_tenant)
+    except Exception:
+        log.exception("Falha no envio do alerta invalid_grant para %s", safe_tenant)
+
+
 def run_nightly_batch():
     start_time = time.time()
     batch_date = datetime.now().strftime("%d/%m/%Y")
@@ -368,6 +404,7 @@ def run_nightly_batch():
 
     # --- EXECUÇÃO PARALELA ---
     results = []
+    alerted_tenants = set()
     with ProcessPoolExecutor(max_workers=max_workers) as executor:
         # Submete todos os tenants ao pool
         future_to_tenant = {
@@ -391,7 +428,14 @@ def run_nightly_batch():
                     "failed_jobs": [],
                     "error": str(e),
                     "duration": 0,
+                    "status": "ERROR",
+                    "error_code": "invalid_grant" if isinstance(e, InvalidGrantError) else None,
                 })
+
+            latest = results[-1]
+            if latest.get("error_code") == "invalid_grant" and tenant_id not in alerted_tenants:
+                alerted_tenants.add(tenant_id)
+                _send_invalid_grant_alert(tenant_id, latest.get("status", "ERROR"))
 
     # --- MONTAGEM DO RELATÓRIO ---
     global_stats = {"success": 0, "failure": 0, "skipped": 0, "total_rows": 0}
@@ -430,9 +474,11 @@ def run_nightly_batch():
                 f"⏱️ `{duration}`\n"
                 f"⚠️ _{error_msg}_"
             )
+            if r.get("error_code") == "invalid_grant":
+                block += "\n🚨 *Ação pendente:* reautorizar OAuth2"
             report_blocks.append(block)
 
-        elif r["rows"] == -1:
+        elif status == "ERROR" or r["rows"] == -1:
             # --- CASO DE ERRO ---
             global_stats["failure"] += 1
             error_msg = r["error"] or "Erro desconhecido"
@@ -448,6 +494,8 @@ def run_nightly_batch():
                 f"💀 _Erro: {error_msg}_\n\n"
                 f"🔌 *Gateway Power BI:* {gateway_str}"
             )
+            if r.get("error_code") == "invalid_grant":
+                block += "\n🚨 *Ação pendente:* reautorizar OAuth2"
             report_blocks.append(block)
 
         else:
@@ -514,7 +562,7 @@ def run_nightly_batch():
 
     # --- MONTAGEM DA MENSAGEM FINAL ---
     total_duration = format_duration(time.time() - start_time)
-    header_icon = "⚠️" if global_stats["failure"] > 0 else "📊"
+    header_icon = "⚠️" if global_stats["failure"] > 0 or alerted_tenants else "📊"
     
     skipped_str = f" | ⏭️ Pulados: {global_stats['skipped']}" if global_stats["skipped"] > 0 else ""
     

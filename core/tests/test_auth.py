@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import threading
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch, mock_open, MagicMock
 from pathlib import Path
@@ -16,7 +17,7 @@ from core.auth.api_key_client import ApiKeyClient
 from core.auth.basic_auth_client import BasicAuthClient
 from core.auth.oauth2_client import OAuth2Client, TokenPersistenceError
 from core.auth.factory import create_auth_client, validate_auth_config
-from core.errors.exceptions import ConfigurationError, AuthenticationError
+from core.errors.exceptions import ConfigurationError, AuthenticationError, InvalidGrantError
 
 
 # ============================================================================
@@ -132,6 +133,13 @@ class TestBasicAuthClient:
 # 3. OAuth2Client
 # ============================================================================
 class TestOAuth2Client:
+    @pytest.fixture(autouse=True)
+    def mock_lock_for_legacy_tmp_paths(self):
+        # Os testes antigos desta classe usam /tmp; o lock real é coberto
+        # separadamente em TestOAuth2SharedCache com tmp_path.
+        with patch.object(OAuth2Client, "_cache_lock", side_effect=lambda: nullcontext()):
+            yield
+
     def test_init_stores_values(self):
         client = OAuth2Client(
             token_url="https://api.example.com/token",
@@ -187,7 +195,7 @@ class TestOAuth2Client:
             cache_path="/tmp/tokens.json"
         )
         with patch.object(Path, "exists", return_value=True):
-            with patch("core.auth.oauth2_client.requests") as mock_requests:
+            with patch("core.auth.oauth2_client.requests") as mock_requests, patch.object(client, "_save_tokens"):
                 mock_resp = Mock()
                 mock_resp.status_code = 200
                 mock_resp.json.return_value = {"access_token": "new_tok", "expires_in": 3600}
@@ -314,7 +322,7 @@ class TestOAuth2Client:
         m = mock_open(read_data='{"access_token": "old", "expires_at": 100, "refresh_token": "ref123"}')
         with patch("builtins.open", m):
             with patch.object(Path, "exists", return_value=True):
-                with pytest.raises(AuthenticationError, match="permanentemente inválido"):
+                with pytest.raises(InvalidGrantError, match="invalid_grant"):
                     client.ensure_access_token()
 
     # --- Retry on transient failure ---
@@ -329,7 +337,7 @@ class TestOAuth2Client:
         m = mock_open(read_data='{"access_token": "old", "expires_at": 1000, "refresh_token": "ref123"}')
         with patch("builtins.open", m):
             with patch.object(Path, "exists", return_value=True):
-                with patch("core.auth.oauth2_client.requests") as mock_requests:
+                with patch("core.auth.oauth2_client.requests") as mock_requests, patch.object(client, "_save_tokens"):
                     import requests as real_requests
                     # First 2 calls timeout, 3rd succeeds
                     timeout_exc = real_requests.exceptions.Timeout("timeout")
@@ -363,7 +371,7 @@ class TestOAuth2Client:
                     mock_requests.post.return_value = mock_resp
                     mock_requests.auth.HTTPBasicAuth = Mock()
                     mock_requests.exceptions.RequestException = real_requests.exceptions.RequestException
-                    with pytest.raises(AuthenticationError, match="invalid_grant"):
+                    with pytest.raises(InvalidGrantError, match="invalid_grant"):
                         client.ensure_access_token()
         assert client._refresh_token_invalid is True
 
@@ -407,8 +415,24 @@ class TestOAuth2SharedCache:
         response.json.return_value = {"error": "temporarily_unavailable"}
         with patch("core.auth.oauth2_client.requests.post", return_value=response):
             with patch("core.auth.oauth2_client.time.sleep"):
-                with pytest.raises(AuthenticationError, match="HTTP 400"):
+                with pytest.raises(AuthenticationError, match="HTTP 400") as exc:
                     client.ensure_access_token()
+        assert not isinstance(exc.value, InvalidGrantError)
+        assert client._refresh_token_invalid is False
+
+    def test_rotated_refresh_token_is_reused_after_invalid_grant(self, tmp_path):
+        cache = tmp_path / "tokens.json"
+        cache.write_text(json.dumps({"access_token": "old", "refresh_token": "old-ref", "expires_at": 0}))
+        client = OAuth2Client("url", "id", "secret", "redirect", cache_path=cache)
+
+        def concurrent_rotation(_refresh_token):
+            cache.write_text(json.dumps({
+                "access_token": "new", "refresh_token": "new-ref", "expires_at": 9999999999
+            }))
+            raise InvalidGrantError("invalid_grant")
+
+        with patch.object(client, "_do_refresh", side_effect=concurrent_rotation):
+            assert client.ensure_access_token() == "new"
         assert client._refresh_token_invalid is False
 
     def test_401_with_token_already_rotated_does_not_refresh_again(self, tmp_path):

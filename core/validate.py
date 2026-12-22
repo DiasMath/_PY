@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 import requests
+from core.errors.exceptions import InvalidGrantError
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ class CheckResult:
     passed: bool
     detail: str
     skipped: bool = False
+    error_code: Optional[str] = None
 
 
 class TenantValidator:
@@ -340,6 +342,7 @@ class TenantValidator:
         # Coleta auth configs únicas (evita testar o mesmo token várias vezes)
         tested = set()
         errors = []
+        error_code = None
 
         for job in jobs:
             auth = getattr(job, "auth", None)
@@ -362,12 +365,15 @@ class TenantValidator:
                     client.check_health()
             except Exception as e:
                 errors.append(f"{kind}: {e}")
+                if isinstance(e, InvalidGrantError):
+                    error_code = "invalid_grant"
 
         if errors:
             return CheckResult(
                 name="auth_health",
                 passed=False,
-                detail=f"{len(errors)} falha(s): {'; '.join(errors[:3])}"
+                detail=f"{len(errors)} falha(s): {'; '.join(errors[:3])}",
+                error_code=error_code,
             )
 
         if not tested:

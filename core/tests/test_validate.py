@@ -18,8 +18,9 @@ import importlib
 import os
 import sys
 import textwrap
+from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import MagicMock, patch, mock_open
+from unittest.mock import MagicMock, Mock, patch, mock_open
 
 import pytest
 
@@ -263,6 +264,32 @@ class TestCheckAuthHealth:
         r = validator.check_auth_health()
         assert r.passed is True
         assert "Nenhum auth" in r.detail
+
+    def test_invalid_grant_code_survives_multiple_auth_configs(self, validator):
+        from core.errors.exceptions import InvalidGrantError
+        validator._jobs_module = SimpleNamespace(JOBS=[
+            SimpleNamespace(auth={"kind": "oauth2_generic", "client_id_env": "FIRST"}),
+            SimpleNamespace(auth={"kind": "oauth2_generic", "client_id_env": "SECOND"}),
+        ])
+        clients = [Mock(), Mock()]
+        clients[0].check_health.side_effect = InvalidGrantError("invalid_grant")
+        clients[1].check_health.side_effect = RuntimeError("other failure")
+        with patch("core.auth.factory.create_auth_client", side_effect=clients):
+            result = validator.check_auth_health()
+        assert result.passed is False
+        assert result.error_code == "invalid_grant"
+
+    def test_other_auth_failure_has_no_invalid_grant_code(self, validator):
+        from core.errors.exceptions import AuthenticationError
+        validator._jobs_module = SimpleNamespace(JOBS=[
+            SimpleNamespace(auth={"kind": "oauth2_generic", "client_id_env": "FIRST"}),
+        ])
+        client = Mock()
+        client.check_health.side_effect = AuthenticationError("invalid_grant apenas no texto")
+        with patch("core.auth.factory.create_auth_client", return_value=client):
+            result = validator.check_auth_health()
+        assert result.passed is False
+        assert result.error_code is None
 
     def test_oauth2_token_valid(self, tmp_tenant, monkeypatch):
         """OAuth2 com token válido → passa."""

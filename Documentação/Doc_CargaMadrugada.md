@@ -162,6 +162,8 @@ Ao verificar o histórico, uma entrada `Completed` de outro dia agora retorna `N
 
 **Alerta de vencimento do segredo:** às 22:30, após o recheck, o orquestrador consulta uma vez o Microsoft Graph para descobrir a data de expiração do segredo identificado por `PBI_CLIENT_SECRET_ID` no `.env` global. Se faltarem até 30 dias, envia aviso pelo Telegram; a partir de 7 dias o aviso é urgente. Se a consulta falhar (por exemplo, permissão `Application.Read.All` ausente) ou o ID não corresponder ao segredo em uso, o erro aparece no relatório final e a carga não é bloqueada. O teste de conectividade pode ser feito via `python -c "from core.env import load_global_env; from core.powerbi.secret_monitor import check_pbi_secret_expiry; load_global_env(); print(check_pbi_secret_expiry()[0])"`; o resultado `OK` indica acesso ao Graph e segredo ainda fora da janela de alerta.
 
+**Alerta de refresh token rejeitado:** quando a pré-validação ou um job recebe `invalid_grant` confirmado do endpoint OAuth2, o processo principal envia imediatamente um alerta Telegram, antes da espera até 22h30. A mensagem informa tenant, horário, carga pulada/interrompida e os comandos `python scripts/oauth2_setup.py <TENANT>` e `python -m core.tests.run_tests <TENANT> --test complete`. A reautorização exige interação humana no provedor. Os outros tenants continuam e o relatório final mostra `Ação pendente: reautorizar OAuth2`, mantendo `Pulados` separado de `Falhas`. Se o Telegram falhar, consulte o log noturno; a falha de envio não interrompe a carga nem o relatório final. Confirme a recuperação no teste de autenticação e na próxima carga real.
+
 ### 7.4 Métricas Coletadas
 
 | Métrica | Descrição |

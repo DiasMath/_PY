@@ -100,6 +100,51 @@ class TestProcessTenant:
         assert result["status"] == "SKIP"
         assert "Validate falhou" in result["error"]
 
+    @patch("core.validate.TenantValidator")
+    def test_invalid_grant_in_validation_marks_skip(self, MockValidator):
+        from core.validate import CheckResult
+        MockValidator.return_value.run_all.return_value = [
+            CheckResult("auth_health", False, "refresh token rejeitado", error_code="invalid_grant")
+        ]
+        result = _process_tenant("TENANT")
+        assert result["status"] == "SKIP"
+        assert result["error_code"] == "invalid_grant"
+
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.master_nightly.get_db_engine", side_effect=RuntimeError("no test DB"))
+    @patch("core.validate.TenantValidator")
+    def test_invalid_grant_from_pipeline_details_marks_error(self, MockValidator, _engine, pipeline):
+        from core.validate import CheckResult
+        MockValidator.return_value.run_all.return_value = [CheckResult("auth_health", True, "ok")]
+        pipeline.return_value = (-1, {"error": "refresh rejected", "error_code": "invalid_grant"}, [], [])
+        result = _process_tenant("TENANT")
+        assert result["status"] == "ERROR"
+        assert result["error_code"] == "invalid_grant"
+        assert result["error"] == "refresh rejected"
+
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.master_nightly.get_db_engine", side_effect=RuntimeError("no test DB"))
+    @patch("core.validate.TenantValidator")
+    def test_invalid_grant_from_failed_job_marks_error(self, MockValidator, _engine, pipeline):
+        from core.validate import CheckResult
+        MockValidator.return_value.run_all.return_value = [CheckResult("auth_health", True, "ok")]
+        pipeline.return_value = (0, [], [], [{"job": "api", "error": "refresh rejected", "error_code": "invalid_grant"}])
+        result = _process_tenant("TENANT")
+        assert result["status"] == "ERROR"
+        assert result["error_code"] == "invalid_grant"
+
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.master_nightly.get_db_engine", side_effect=RuntimeError("no test DB"))
+    @patch("core.validate.TenantValidator")
+    def test_uncaught_invalid_grant_keeps_code(self, MockValidator, _engine, pipeline):
+        from core.errors.exceptions import InvalidGrantError
+        from core.validate import CheckResult
+        MockValidator.return_value.run_all.return_value = [CheckResult("auth_health", True, "ok")]
+        pipeline.side_effect = InvalidGrantError("invalid_grant")
+        result = _process_tenant("TENANT")
+        assert result["status"] == "ERROR"
+        assert result["error_code"] == "invalid_grant"
+
 
 # ============================================================================
 # 3. _format_gateway_status
@@ -413,3 +458,106 @@ def test_nightly_alerts_once_for_global_secret_even_when_etl_skipped():
     check.assert_called_once()
     assert send.call_count == 2
     send.assert_any_call("⚠️ Expira em 7 dias", parse_mode=None)
+
+
+def test_invalid_grant_alert_precedes_gateway_wait_and_final_report():
+    from core.master_nightly import run_nightly_batch
+
+    results = [
+        {"tenant_id": "BROKEN", "rows": 0, "details": {}, "proc_names": [],
+         "failed_jobs": [], "error": "refresh rejected", "error_code": "invalid_grant",
+         "duration": 1, "status": "SKIP", "gateway_status": "NOT_CHECKED"},
+        {"tenant_id": "BROKEN", "rows": 0, "details": {}, "proc_names": [],
+         "failed_jobs": [], "error": "refresh rejected", "error_code": "invalid_grant",
+         "duration": 1, "status": "SKIP", "gateway_status": "NOT_CHECKED"},
+        {"tenant_id": "HEALTHY", "rows": 1, "details": [], "proc_names": [],
+         "failed_jobs": [], "error": None, "duration": 1,
+         "status": "OK", "gateway_status": "NOT_CHECKED"},
+    ]
+    futures = [Mock(), Mock(), Mock()]
+    for future, result in zip(futures, results):
+        future.result.return_value = result
+    events = []
+
+    def send(message, *, parse_mode=None):
+        events.append(("send", message, parse_mode))
+        return True
+
+    with (
+        patch("core.master_nightly.cleanup_old_logs", return_value=0),
+        patch("core.master_nightly.get_target_tenants", return_value=["BROKEN", "BROKEN", "HEALTHY"]),
+        patch("core.master_nightly.ProcessPoolExecutor") as pool,
+        patch("core.master_nightly.as_completed", return_value=futures),
+        patch("core.master_nightly._wait_until_2230", side_effect=lambda: events.append(("wait",))),
+        patch("core.master_nightly._recheck_gateways", side_effect=lambda items: items),
+        patch("core.master_nightly.check_pbi_secret_expiry", return_value=("OK", "")),
+        patch("core.master_nightly.send_telegram_text", side_effect=send),
+    ):
+        pool.return_value.__enter__.return_value.submit.side_effect = futures
+        run_nightly_batch()
+
+    assert [event[0] for event in events] == ["send", "wait", "send"]
+    assert "BROKEN" in events[0][1]
+    assert "invalid_grant" in events[0][1]
+    assert events[0][2] is None
+    assert "Ação pendente" in events[2][1]
+    assert "Pulados: 2" in events[2][1]
+    assert "Falhas: 0" in events[2][1]
+
+
+def test_invalid_grant_telegram_failure_does_not_stop_final_report():
+    from core.master_nightly import run_nightly_batch
+
+    future = Mock()
+    future.result.return_value = {
+        "tenant_id": "BROKEN", "rows": 0, "details": {}, "proc_names": [],
+        "failed_jobs": [], "error": "refresh rejected", "error_code": "invalid_grant",
+        "duration": 1, "status": "SKIP", "gateway_status": "NOT_CHECKED",
+    }
+    messages = []
+
+    def send(message, *, parse_mode=None):
+        messages.append(parse_mode)
+        if parse_mode is None:
+            raise RuntimeError("Telegram unavailable")
+        return True
+
+    with (
+        patch("core.master_nightly.cleanup_old_logs", return_value=0),
+        patch("core.master_nightly.get_target_tenants", return_value=["BROKEN"]),
+        patch("core.master_nightly.ProcessPoolExecutor") as pool,
+        patch("core.master_nightly.as_completed", return_value=[future]),
+        patch("core.master_nightly._wait_until_2230"),
+        patch("core.master_nightly._recheck_gateways", side_effect=lambda items: items),
+        patch("core.master_nightly.check_pbi_secret_expiry", return_value=("OK", "")),
+        patch("core.master_nightly.send_telegram_text", side_effect=send),
+    ):
+        pool.return_value.__enter__.return_value.submit.return_value = future
+        run_nightly_batch()
+
+    assert messages == [None, "Markdown"]
+
+
+def test_pipeline_auth_precheck_preserves_invalid_grant_code():
+    from types import SimpleNamespace
+    from core.errors.exceptions import InvalidGrantError
+    from core.main import run_tenant_pipeline
+
+    jobs_module = SimpleNamespace(
+        JOBS=[SimpleNamespace(name="API", auth={"kind": "oauth2_generic"})], PROCS=[]
+    )
+    mappings_module = SimpleNamespace(MAPPINGS={})
+    client = Mock()
+    client.check_health.side_effect = InvalidGrantError("invalid_grant")
+    with (
+        patch("core.main.load_tenant_env_sandbox", return_value=(lambda: None, True)),
+        patch("core.main.setup_tenant_logger", return_value=None),
+        patch("core.main.create_auth_client", return_value=client),
+        patch("core.main.observer"),
+        patch("core.main.importlib") as imports,
+    ):
+        imports.import_module.side_effect = [jobs_module, mappings_module]
+        rows, details, _, _ = run_tenant_pipeline("TENANT")
+
+    assert rows == -1
+    assert details["error_code"] == "invalid_grant"

@@ -25,7 +25,7 @@ import time
 
 from core.main import _execute_single_job
 from core.errors.exceptions import (
-    JobAtomicError, AuthenticationError, DataMatError, ConfigurationError
+    JobAtomicError, AuthenticationError, DataMatError, ConfigurationError, InvalidGrantError
 )
 from core.models import Job
 
@@ -159,6 +159,19 @@ class TestExecuteJobAuthError:
         assert failed_job is not None
         assert should_raise is True
         # AuthenticationError não faz retry
+        assert mock_datamat.run_etl_job.call_count == 1
+
+    @patch('core.main.get_job_adapter', return_value=Mock())
+    def test_invalid_grant_keeps_typed_code(self, mock_adapter, mock_job, mock_datamat, mock_log):
+        mock_datamat.run_etl_job.side_effect = InvalidGrantError("invalid_grant")
+        _, failed_job, should_raise, _ = _execute_single_job(
+            job_spec=mock_job, datamat=mock_datamat, mapping_spec=None,
+            effective_limit=0, preview=False, export=False, tenant_id="TEST",
+            log_instance=mock_log, max_retries=3, retry_delay=0,
+            continue_on_atomic=True,
+        )
+        assert should_raise is True
+        assert failed_job["error_code"] == "invalid_grant"
         assert mock_datamat.run_etl_job.call_count == 1
 
 

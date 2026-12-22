@@ -60,7 +60,7 @@ sys.path.append(str(ROOT_DIR))
 from core.env import load_tenant_env_sandbox, setup_tenant_logger
 from core.alerts import observer
 from core.datamat import DataMat, DataMatConfig
-from core.errors.exceptions import DataMatError, AuthenticationError, ConfigurationError, JobAtomicError
+from core.errors.exceptions import DataMatError, AuthenticationError, ConfigurationError, JobAtomicError, InvalidGrantError
 from core.adapters.api_adapter import APISourceAdapter
 from core.adapters.db_adapter import DatabaseSourceAdapter
 from core.adapters.file_adapter import FileSourceAdapter
@@ -486,6 +486,8 @@ def _execute_single_job(
                 # a etapa de carga pode ter gravado dados antes de falhar.
                 log_instance.critical(f"⛔ Falha de autenticação no job '{job_spec.name}': {auth_err}")
                 failed_job = {"job": job_spec.name, "error": str(auth_err), "attempts": attempt}
+                if isinstance(auth_err, InvalidGrantError):
+                    failed_job["error_code"] = "invalid_grant"
                 return None, failed_job, True, 0
 
             except (DataMatError, Exception) as e:
@@ -512,6 +514,8 @@ def _execute_single_job(
             "error": str(job_ex),
             "attempts": 0
         }
+        if isinstance(job_ex, InvalidGrantError):
+            failed_job["error_code"] = "invalid_grant"
         return None, failed_job, False, 0
 
     finally:
@@ -628,6 +632,8 @@ def _parallel_job_worker(
             "error": str(worker_ex),
             "attempts": 0
         }
+        if isinstance(worker_ex, InvalidGrantError):
+            failed_job["error_code"] = "invalid_grant"
         return (tenant_id, None, failed_job, False, 0)
     
     finally:
@@ -791,7 +797,10 @@ def run_tenant_pipeline(
                 msg = f"Auth inválido ou expirado ({auth_kind}): {e}"
                 log.critical(f"⛔ {msg}")
                 observer.notify_failure(tenant_id, f"Pré-verificação Auth ({auth_kind})", Exception(msg))
-                return -1, {"error": msg}, [], []
+                details = {"error": msg}
+                if isinstance(e, InvalidGrantError):
+                    details["error_code"] = "invalid_grant"
+                return -1, details, [], []
             except ConfigurationError as e:
                 msg = f"Configuração de auth inválida ({auth_kind}): {e}"
                 log.critical(f"⛔ {msg}")
@@ -996,7 +1005,10 @@ def run_tenant_pipeline(
 
     except Exception as e:
         log.critical(f"Erro inesperado no pipeline do tenant '{tenant_id}': {e}", exc_info=True)
-        return -1, {"error": str(e), "traceback": traceback.format_exc()}, [], []
+        details = {"error": str(e), "traceback": traceback.format_exc()}
+        if isinstance(e, InvalidGrantError):
+            details["error_code"] = "invalid_grant"
+        return -1, details, [], []
     finally:
         # Remove log do tenant antes de restaurar o env
         if tenant_handler:

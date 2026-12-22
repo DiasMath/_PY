@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 # Importa as exceções padronizadas
-from core.errors.exceptions import AuthenticationError, ConfigurationError
+from core.errors.exceptions import AuthenticationError, ConfigurationError, InvalidGrantError
 from core.auth.base import BaseAuthClient
 
 log = logging.getLogger(__name__)
@@ -177,7 +177,7 @@ class OAuth2Client(BaseAuthClient):
                 raise AuthenticationError("Token expirado e sem refresh_token disponível. Necessário re-autenticar.")
             if self._refresh_token_invalid:
                 if self._rejected_refresh_token is None or refresh_token == self._rejected_refresh_token:
-                    raise AuthenticationError("Refresh Token permanentemente inválido. Reautorize com scripts/oauth2_setup.py.")
+                    raise InvalidGrantError("invalid_grant: Refresh token rejeitado. Reautorize com scripts/oauth2_setup.py.")
                 self._refresh_token_invalid = False
                 self._rejected_refresh_token = None
 
@@ -196,7 +196,7 @@ class OAuth2Client(BaseAuthClient):
                     if isinstance(e, TokenPersistenceError):
                         # O servidor já consumiu o refresh token: nunca repetir com o antigo.
                         raise
-                    if "invalid_grant" in str(e):
+                    if isinstance(e, InvalidGrantError):
                         updated = self._load_tokens()
                         if updated.get("refresh_token") and updated["refresh_token"] != refresh_token:
                             if updated.get("access_token"):
@@ -243,7 +243,7 @@ class OAuth2Client(BaseAuthClient):
                 except (ValueError, AttributeError):
                     error = ""
                 if error == "invalid_grant":
-                    raise AuthenticationError(
+                    raise InvalidGrantError(
                         "invalid_grant: Refresh token rejeitado. Reautorize com scripts/oauth2_setup.py."
                     )
                 raise AuthenticationError(f"Refresh OAuth2 rejeitado (HTTP {response.status_code}, erro: {error or 'desconhecido'}).")
