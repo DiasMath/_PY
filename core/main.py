@@ -60,7 +60,7 @@ sys.path.append(str(ROOT_DIR))
 from core.env import load_tenant_env_sandbox, setup_tenant_logger
 from core.alerts import observer
 from core.datamat import DataMat, DataMatConfig
-from core.errors.exceptions import DataMatError, AuthenticationError, ConfigurationError, JobAtomicError, InvalidGrantError
+from core.errors.exceptions import DataMatError, AuthenticationError, ConfigurationError, DataLoadError, JobAtomicError, InvalidGrantError
 from core.adapters.api_adapter import APISourceAdapter
 from core.adapters.db_adapter import DatabaseSourceAdapter
 from core.adapters.file_adapter import FileSourceAdapter
@@ -995,6 +995,8 @@ def run_tenant_pipeline(
                         success = datamat.run_dw_procedure(proc_config)
                         if success:
                             executed_proc_names.append(proc_config['name']) # Captura o nome
+                        else:
+                            raise DataLoadError(f"Procedure '{proc_config['name']}' falhou")
             else:
                 log.info("Nenhuma procedure definida para execução.")
         else:
@@ -1021,6 +1023,71 @@ def run_tenant_pipeline(
     log.info(f"================ FINALIZANDO PIPELINE PARA O TENANT: {tenant_id} ================")
     
     return total_rows_pipeline, stg_results, executed_proc_names, failed_jobs
+
+
+def run_manual_tenant_pipeline(
+    tenant_id: str,
+    job_names: List[str] = None,
+    preview: bool = False,
+    export: bool = False,
+    limit: int = 0,
+    procs_only: bool = False,
+):
+    """Registra uma carga manual completa sem duplicar o log do nightly."""
+    options = {
+        "tenant_id": tenant_id,
+        "job_names": job_names,
+        "preview": preview,
+        "export": export,
+        "limit": limit,
+        "procs_only": procs_only,
+    }
+    if job_names or preview or export or procs_only:
+        return run_tenant_pipeline(**options)
+
+    from core.execution_logger import ExecutionLogger
+
+    cleanup, env_ok = load_tenant_env_sandbox(tenant_id)
+    engine = None
+    try:
+        if not env_ok:
+            return run_tenant_pipeline(**options)
+
+        engine = get_db_engine()
+        execution_logger = ExecutionLogger(engine)
+        execution_id = execution_logger.start_execution(tenant_id)
+
+        try:
+            rows, details, proc_names, failed_jobs = run_tenant_pipeline(**options)
+        except Exception as exc:
+            try:
+                execution_logger.finish_execution(execution_id, "ERROR", {"mensagem": str(exc)})
+            except Exception:
+                log.exception("Falha ao finalizar registro da carga manual de %s", tenant_id)
+            raise
+
+        status = "ERROR" if rows == -1 else "PARTIAL" if failed_jobs else "OK"
+        error = details.get("error") if isinstance(details, dict) else None
+        if not error and failed_jobs:
+            error = failed_jobs[0].get("error")
+        metrics = {
+            "qtd_jobs_executados": len(details) + len(failed_jobs) if isinstance(details, list) else 0,
+            "qtd_jobs_sucesso": len(details) if isinstance(details, list) else 0,
+            "qtd_jobs_falha": len(failed_jobs),
+            "qtd_procedures_executadas": len(proc_names),
+            "mensagem": error,
+        }
+        execution_logger.finish_execution(execution_id, status, metrics)
+        try:
+            execution_logger.update_gateway_status(execution_id, "NOT_CHECKED")
+        except Exception as exc:
+            log.warning("Não foi possível marcar gateway como não verificado para %s: %s", tenant_id, exc)
+        log.info("Carga manual de %s registrada: IdLogExecucao=%s, Status=%s", tenant_id, execution_id, status)
+        return rows, details, proc_names, failed_jobs
+    finally:
+        if engine is not None:
+            engine.dispose()
+        cleanup()
 
 
 if __name__ == "__main__":
@@ -1094,7 +1161,7 @@ if __name__ == "__main__":
             log.warning("Nenhum tenant com arquivo .env foi encontrado para executar.")
 
     for tenant in tenants_to_run:
-        run_tenant_pipeline(
+        run_manual_tenant_pipeline(
             tenant_id=tenant,
             job_names=args.jobs,
             preview=args.preview,

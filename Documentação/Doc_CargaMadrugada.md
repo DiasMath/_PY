@@ -111,7 +111,7 @@ O Datamat possui um sistema completo de monitoramento de execuções noturnas, i
 
 | Tabela | Finalidade |
 |--------|------------|
-| `tbInfra_LogCargaExecucao` | Registra cada execução noturna (início, fim, status, métricas, gateway) |
+| `tbInfra_LogCargaExecucao` | Registra cargas noturnas e cargas manuais completas (início, fim, status, métricas, gateway) |
 | `tbInfra_LogCargaErros` | Registra erros detalhados de cada procedure (exit handler do SQL) |
 
 ### 7.2 Estrutura da Tabela `tbInfra_LogCargaExecucao`
@@ -141,6 +141,8 @@ O Datamat possui um sistema completo de monitoramento de execuções noturnas, i
 2. **Pipeline**: Execução das procedures e jobs de ingestão
 3. **Gateway**: Verificação automática do status do Power BI Gateway
 4. **Fim**: `ExecutionLogger.finish_execution()` → Atualiza registro com status final (`OK`, `ERROR`, `PARTIAL`)
+
+O comando `python -m core.main <TENANT>` também registra uma execução completa nessa tabela. O status é `OK` somente se todos os jobs e procedures terminarem sem falha; caso contrário, é `PARTIAL` ou `ERROR`. A execução manual marca `StatusGateway = NOT_CHECKED`, pois o refresh do modelo semântico é independente da carga do MySQL. Comandos com `--jobs`, `--preview`, `--export` ou `--procs-only` não criam uma linha de carga completa, para não atualizar indevidamente a medida de frescor do painel.
 
 ### Configuração Power BI
 
