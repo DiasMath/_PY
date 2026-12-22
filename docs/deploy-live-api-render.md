@@ -56,6 +56,13 @@ internos recusou acesso. Confira novamente após cada deploy manual.
 O endereço `/health` é público para monitoramento. As rotas `/v1/*` exigem
 `X-Live-API-Key` e `X-Live-User`. Não exponha a chave interna no navegador.
 
+No cronjob.org, use `HEAD https://datamat-live-api.onrender.com/health` para
+acordar o serviço no plano Free. A página temporária de inicialização da Render
+pode exceder o limite de resposta do cronjob.org com `GET`. O endpoint aceita
+`HEAD` com HTTP 200 e corpo vazio; o `GET` continua disponível para o health
+check da Render. Após publicar a mudança, execute um teste no cronjob.org e
+confirme o status antes de habilitar o agendamento.
+
 ## Vercel
 
 No projeto do Portal, configure as variáveis de ambiente **Production**:
