@@ -90,7 +90,7 @@ Marque "Permitir que a tarefa seja executada sob demanda".
 
 Se a tarefa falhar, reiniciar a cada 10 minutos (opcional).
 
-Parar a tarefa se ela for executada por mais de: 4 horas (evita que um script travado fique consumindo CPU infinitamente).
+Configure o limite de duração da tarefa para cobrir o ETL mais até dois refreshes Power BI (cada um pode aguardar até `PBI_REFRESH_TIMEOUT_SECONDS`, padrão 30 minutos). Um limite de 4 horas pode interromper uma carga que normalmente dura mais de 3 horas antes do relatório final.
 
 Clique em OK. O Windows pedirá a senha do usuário Administrador para salvar a credencial que rodará a tarefa em background.
 
@@ -127,7 +127,7 @@ O Datamat possui um sistema completo de monitoramento de execuções noturnas, i
 | `DuracaoSegundos` | INT | Duração total em segundos |
 | `StatusExecucao` | VARCHAR(20) | Status: `RUNNING`, `OK`, `ERROR`, `PARTIAL` |
 | `OrigemExecucao` | VARCHAR(20) | `AUTOMATICA` (rotina noturna) ou `MANUAL` (CLI completo) |
-| `StatusGateway` | VARCHAR(50) | Status gateway: `OK`, `FAILED`, `NOT_CONFIGURED`, `API_ERROR`, `PENDING`, `NOT_CHECKED` |
+| `StatusGateway` | VARCHAR(50) | Status do refresh: `OK`, `FAILED`, `NOT_CONFIGURED`, `API_ERROR`, `PENDING`, `NOT_CHECKED` |
 | `QtdJobsExecutados` | INT | Total de jobs executados |
 | `QtdJobsSucesso` | INT | Jobs com sucesso |
 | `QtdJobsFalha` | INT | Jobs que falharam |
@@ -138,10 +138,11 @@ O Datamat possui um sistema completo de monitoramento de execuções noturnas, i
 
 ### 7.3 Fluxo de Execução
 
-1. **Início**: `ExecutionLogger.start_execution(tenant_id, origem)` → Cria registro com status `RUNNING` e origem `AUTOMATICA` ou `MANUAL`
-2. **Pipeline**: Execução das procedures e jobs de ingestão
-3. **Gateway**: Verificação automática do status do Power BI Gateway
-4. **Fim**: `ExecutionLogger.finish_execution()` → Atualiza registro com status final (`OK`, `ERROR`, `PARTIAL`)
+1. **Início**: `ExecutionLogger.start_execution(tenant_id, origem)` cria o registro com status `RUNNING` e origem `AUTOMATICA` ou `MANUAL`.
+2. **Pipeline**: executa os jobs de STG e as procedures do DW.
+3. **Fim do ETL**: `ExecutionLogger.finish_execution()` grava `OK`, `ERROR` ou `PARTIAL`.
+4. **Power BI**: somente com ETL `OK`, solicita um refresh do modelo pela API e acompanha aquela solicitação até `Completed`. Depois marca `StatusGateway = OK` e faz outro refresh para o modelo Import ler esse status.
+5. **Relatório noturno**: envia o resultado ao Telegram após os refreshes ou a falha, sem aguardar até 22h30.
 
 O comando `python -m core.main <TENANT>` também registra uma execução completa nessa tabela. O status é `OK` somente se todos os jobs e procedures terminarem sem falha; caso contrário, é `PARTIAL` ou `ERROR`. Comandos com `--jobs`, `--preview`, `--export` ou `--procs-only` não criam uma linha de carga completa nem disparam refresh do Power BI.
 
@@ -151,7 +152,13 @@ Se o ETL e as procedures terminarem com `OK`, o CLI usa a API do Power BI para a
 
 Se faltar configuração, a API recusar a solicitação, o refresh falhar ou expirar o tempo de espera, o comando termina com erro e não confirma a carga indevidamente. O status fica `NOT_CONFIGURED`, `NOT_CHECKED`, `API_ERROR` ou `FAILED`, conforme a etapa. Se apenas o segundo refresh falhar, `StatusGateway` permanece `OK` no MySQL porque o primeiro refresh foi concluído; é preciso sincronizar o modelo depois. Os limites padrão de espera e intervalo de consulta são 1800 e 15 segundos, ajustáveis por `PBI_REFRESH_TIMEOUT_SECONDS` e `PBI_REFRESH_POLL_SECONDS`.
 
-O workspace LOJAJUNTOS usa capacidade compartilhada. A API permite no máximo oito solicitações de refresh por dia, incluindo as agendadas. Antes de começar, o CLI verifica se houve mais de cinco solicitações nas últimas 24 horas; nesse caso, não inicia os dois refreshes e mantém a linha `NOT_CHECKED`. A margem reserva uma solicitação para o agendamento noturno. A janela de 24 horas é conservadora e não substitui o limite aplicado pelo Power BI. A rotina noturna continua com seu agendamento e recheck às 22h30; esta automação vale somente para a carga manual completa. Consulte a [documentação da API](https://learn.microsoft.com/en-us/rest/api/power-bi/datasets/refresh-dataset-in-group).
+O workspace LOJAJUNTOS usa capacidade compartilhada. A API permite no máximo oito solicitações de refresh por dia. Antes de começar, o CLI consulta os refreshes das últimas 24 horas. A carga manual reserva duas vagas para a carga noturna; se houver mais de quatro solicitações recentes, não inicia seus dois refreshes. A carga noturna precisa de duas vagas e não inicia se houver mais de seis solicitações recentes. Essa janela conservadora não substitui o limite aplicado pelo Power BI. Consulte a [documentação da API](https://learn.microsoft.com/en-us/rest/api/power-bi/datasets/refresh-dataset-in-group).
+
+#### Refresh automático após a carga noturna
+
+O orquestrador chama a mesma rotina de refresh **imediatamente após** STG e DW terminarem com `OK`. Ele não aguarda mais até 22h30. Cargas `ERROR`, `PARTIAL` ou puladas na pré-validação não disparam refresh. O relatório final distingue sucesso do ETL de falha do refresh.
+
+O agendamento antigo do modelo às 22h deve permanecer **desativado no Power BI**. Enquanto estiver ativo, a rotina noturna não dispara refresh pela API e registra o motivo no relatório Telegram. Isso evita execução duplicada e consumo inesperado da cota. O agendamento da tarefa Windows que inicia o ETL continua necessário.
 
 #### Recuperação caso o refresh automático não termine
 
@@ -160,7 +167,7 @@ O workspace LOJAJUNTOS usa capacidade compartilhada. A API permite no máximo oi
    ```sql
    SELECT IdLogExecucao, DataFim, StatusExecucao, StatusGateway
    FROM LOJAJUNTOS_DW.tbInfra_LogCargaExecucao
-   WHERE IdCliente = 'LOJAJUNTOS' AND OrigemExecucao = 'MANUAL'
+   WHERE IdCliente = 'LOJAJUNTOS'
    ORDER BY IdLogExecucao DESC
    LIMIT 1;
    ```
@@ -173,7 +180,7 @@ O workspace LOJAJUNTOS usa capacidade compartilhada. A API permite no máximo oi
    SET StatusGateway = 'OK'
    WHERE IdLogExecucao = <ID_DA_CARGA>
      AND IdCliente = 'LOJAJUNTOS'
-     AND OrigemExecucao = 'MANUAL'
+     AND OrigemExecucao IN ('MANUAL', 'AUTOMATICA')
      AND StatusExecucao = 'OK'
      AND StatusGateway IN ('NOT_CHECKED', 'API_ERROR', 'FAILED');
    ```
@@ -202,9 +209,9 @@ PBI_DATASET_ID=e4af8c23-8803-439d-a354-72b628e4e04a
 
 Ao verificar o histórico, uma entrada `Completed` de outro dia agora retorna `NO_REFRESH_TODAY` em vez de `OK` (quando a API informa `startTime`). Se a carga foi pulada na pré-validação, o monitoramento Power BI continua visível no relatório, mas nenhum registro de execução anterior é atualizado como se a carga tivesse ocorrido.
 
-**Alerta de vencimento do segredo:** às 22:30, após o recheck, o orquestrador consulta uma vez o Microsoft Graph para descobrir a data de expiração do segredo identificado por `PBI_CLIENT_SECRET_ID` no `.env` global. Se faltarem até 30 dias, envia aviso pelo Telegram; a partir de 7 dias o aviso é urgente. Se a consulta falhar (por exemplo, permissão `Application.Read.All` ausente) ou o ID não corresponder ao segredo em uso, o erro aparece no relatório final e a carga não é bloqueada. O teste de conectividade pode ser feito via `python -c "from core.env import load_global_env; from core.powerbi.secret_monitor import check_pbi_secret_expiry; load_global_env(); print(check_pbi_secret_expiry()[0])"`; o resultado `OK` indica acesso ao Graph e segredo ainda fora da janela de alerta.
+**Alerta de vencimento do segredo:** após terminar os tenants e seus refreshes, o orquestrador consulta uma vez o Microsoft Graph para descobrir a data de expiração do segredo identificado por `PBI_CLIENT_SECRET_ID` no `.env` global. Se faltarem até 30 dias, envia aviso pelo Telegram; a partir de 7 dias o aviso é urgente. Se a consulta falhar (por exemplo, permissão `Application.Read.All` ausente) ou o ID não corresponder ao segredo em uso, o erro aparece no relatório final e a carga não é bloqueada. O teste de conectividade pode ser feito via `python -c "from core.env import load_global_env; from core.powerbi.secret_monitor import check_pbi_secret_expiry; load_global_env(); print(check_pbi_secret_expiry()[0])"`; o resultado `OK` indica acesso ao Graph e segredo ainda fora da janela de alerta.
 
-**Alerta de refresh token rejeitado:** quando a pré-validação ou um job recebe `invalid_grant` confirmado do endpoint OAuth2, o processo principal envia imediatamente um alerta Telegram, antes da espera até 22h30. A mensagem informa tenant, horário, carga pulada/interrompida e os comandos `python scripts/oauth2_setup.py <TENANT>` e `python -m core.tests.run_tests <TENANT> --test complete`. A reautorização exige interação humana no provedor. Os outros tenants continuam e o relatório final mostra `Ação pendente: reautorizar OAuth2`, mantendo `Pulados` separado de `Falhas`. Se o Telegram falhar, consulte o log noturno; a falha de envio não interrompe a carga nem o relatório final. Confirme a recuperação no teste de autenticação e na próxima carga real.
+**Alerta de refresh token rejeitado:** quando a pré-validação ou um job recebe `invalid_grant` confirmado do endpoint OAuth2, o processo principal envia imediatamente um alerta Telegram, antes do relatório final. A mensagem informa tenant, horário, carga pulada/interrompida e os comandos `python scripts/oauth2_setup.py <TENANT>` e `python -m core.tests.run_tests <TENANT> --test complete`. A reautorização exige interação humana no provedor. Os outros tenants continuam e o relatório final mostra `Ação pendente: reautorizar OAuth2`, mantendo `Pulados` separado de `Falhas`. Se o Telegram falhar, consulte o log noturno; a falha de envio não interrompe a carga nem o relatório final. Confirme a recuperação no teste de autenticação e na próxima carga real.
 
 ### 7.4 Métricas Coletadas
 
@@ -224,7 +231,7 @@ Uma medida está disponível em `powerbi/templates/medidas_log.json` para monito
 
 - **Data Atualização Painel**: Retorna data/hora da última execução com `StatusExecucao = OK`. **Não** depende do `StatusGateway`.
 
-**Medidas no `model.bim` de LOJAJUNTOS:** `[Data Atualização Painel]` usa a última carga `OK` independentemente de `StatusGateway`. Já `[Motor | IdTempo Ultima Carga]`, usada por medidas de estoque e churn, prioriza a última carga `OK` com `StatusGateway = OK` e só recorre à última carga `OK` sem esse filtro quando não existe nenhuma carga confirmada. Se o refresh automático manual falhar, a data exibida pode avançar enquanto essas outras medidas continuam ancoradas numa carga anterior. O recheck noturno atualiza a tabela MySQL após o refresh agendado; como o log é importado no modelo, essa mudança só aparece em um refresh posterior.
+**Medidas no `model.bim` de LOJAJUNTOS:** `[Data Atualização Painel]` usa a última carga `OK` independentemente de `StatusGateway`. Já `[Motor | IdTempo Ultima Carga]`, usada por medidas de estoque e churn, prioriza a última carga `OK` com `StatusGateway = OK` e só recorre à última carga `OK` sem esse filtro quando não existe nenhuma carga confirmada. Se o refresh automático falhar, a data exibida pode avançar enquanto essas outras medidas continuam ancoradas numa carga anterior. A segunda chamada de refresh importa o `StatusGateway = OK` para evitar esse atraso.
 
 ### 7.6 Alertas
 

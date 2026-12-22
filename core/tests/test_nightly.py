@@ -8,7 +8,7 @@ Cobre: format_duration, _process_tenant, _format_gateway_status,
 import os
 import json
 import pytest
-from unittest.mock import Mock, patch, MagicMock, mock_open
+from unittest.mock import Mock, patch, MagicMock, mock_open, call
 from pathlib import Path
 from datetime import timedelta, datetime
 
@@ -186,6 +186,15 @@ class TestFormatGatewayStatus:
 class TestProcessTenantExecutionLogger:
     """Testes de integração do _process_tenant com ExecutionLogger."""
 
+    @pytest.fixture(autouse=True)
+    def mock_refresh(self):
+        with patch(
+            "core.master_nightly.refresh_after_successful_load",
+            side_effect=lambda logger, execution_id, **kwargs: logger.update_gateway_status(execution_id, "OK"),
+        ) as mocked:
+            self.refresh_mock = mocked
+            yield mocked
+
     @patch("core.master_nightly.ExecutionLogger")
     @patch("core.master_nightly.get_db_engine")
     @patch("core.master_nightly.run_tenant_pipeline")
@@ -201,14 +210,19 @@ class TestProcessTenantExecutionLogger:
         result = _process_tenant("TEST_TENANT")
         mock_logger.start_execution.assert_called_once_with("TEST_TENANT", "AUTOMATICA")
         mock_logger.finish_execution.assert_called_once()
-        mock_logger.update_gateway_status.assert_called_once_with(1, "PENDING")
-        assert result["gateway_status"] == "PENDING"
+        self.refresh_mock.assert_called_once_with(
+            mock_logger, 1, reserve_future_slots=0, require_schedule_disabled=True
+        )
+        assert mock_logger.update_gateway_status.call_args_list == [
+            call(1, "NOT_CHECKED"), call(1, "OK")
+        ]
+        assert result["gateway_status"] == "OK"
 
     @patch("core.master_nightly.ExecutionLogger")
     @patch("core.master_nightly.get_db_engine")
     @patch("core.master_nightly.run_tenant_pipeline")
     @patch("core.validate.TenantValidator")
-    def test_gateway_pending(self, MockValidator, mock_pipeline, mock_engine, MockLogger):
+    def test_gateway_confirmed_after_refresh(self, MockValidator, mock_pipeline, mock_engine, MockLogger):
         mock_validator = MockValidator.return_value
         mock_validator.run_all.return_value = [
             Mock(name="env_files", passed=True, skipped=False),
@@ -217,8 +231,10 @@ class TestProcessTenantExecutionLogger:
         mock_logger = MockLogger.return_value
         mock_logger.start_execution.return_value = 1
         result = _process_tenant("TENANT_GW")
-        assert result["gateway_status"] == "PENDING"
-        mock_logger.update_gateway_status.assert_called_once_with(1, "PENDING")
+        assert result["gateway_status"] == "OK"
+        assert mock_logger.update_gateway_status.call_args_list == [
+            call(1, "NOT_CHECKED"), call(1, "OK")
+        ]
 
     @patch("core.master_nightly.ExecutionLogger")
     @patch("core.master_nightly.get_db_engine")
@@ -239,7 +255,8 @@ class TestProcessTenantExecutionLogger:
         mock_logger.start_execution.return_value = 1
         result = _process_tenant("TENANT_PARTIAL")
         assert result["status"] == "PARTIAL"
-        assert result["gateway_status"] == "PENDING"
+        assert result["gateway_status"] == "NOT_CHECKED"
+        self.refresh_mock.assert_not_called()
 
     @patch("core.master_nightly.ExecutionLogger")
     @patch("core.master_nightly.get_db_engine")
@@ -257,7 +274,7 @@ class TestProcessTenantExecutionLogger:
         with patch("core.master_nightly.os.getenv", side_effect=lambda k: {"PBI_WORKSPACE_ID": "ws1", "PBI_DATASET_ID": "ds1"}.get(k)):
             result = _process_tenant("TENANT_CFG")
 
-        assert result["gateway_status"] == "PENDING"
+        assert result["gateway_status"] == "OK"
 
     @patch("core.master_nightly.ExecutionLogger")
     @patch("core.master_nightly.get_db_engine")
@@ -274,7 +291,29 @@ class TestProcessTenantExecutionLogger:
         result = _process_tenant("TENANT_NO_LOGGER")
         assert result["rows"] == 50
         assert result["status"] == "OK"
-        assert result["gateway_status"] == "PENDING"
+        assert result["gateway_status"] == "NOT_CHECKED"
+
+    @patch("core.master_nightly.ExecutionLogger")
+    @patch("core.master_nightly.get_db_engine")
+    @patch("core.master_nightly.run_tenant_pipeline")
+    @patch("core.validate.TenantValidator")
+    def test_refresh_failure_is_reported_without_changing_etl_result(
+        self, MockValidator, mock_pipeline, mock_engine, MockLogger
+    ):
+        from core.powerbi.refresh import PowerBIRefreshError
+
+        MockValidator.return_value.run_all.return_value = [Mock(passed=True, skipped=False)]
+        mock_pipeline.return_value = (50, [("Job1", 50, 0)], ["dw"], [])
+        MockLogger.return_value.start_execution.return_value = 1
+        with patch(
+            "core.master_nightly.refresh_after_successful_load",
+            side_effect=PowerBIRefreshError("cota esgotada", gateway_status="NOT_CHECKED"),
+        ):
+            result = _process_tenant("TEST_TENANT")
+
+        assert result["status"] == "OK"
+        assert result["gateway_status"] == "NOT_CHECKED"
+        assert result["refresh_error"] == "cota esgotada"
 
 
 # ============================================================================
@@ -460,7 +499,34 @@ def test_nightly_alerts_once_for_global_secret_even_when_etl_skipped():
     send.assert_any_call("⚠️ Expira em 7 dias", parse_mode=None)
 
 
-def test_invalid_grant_alert_precedes_gateway_wait_and_final_report():
+def test_final_report_distinguishes_etl_success_from_refresh_failure():
+    from core.master_nightly import run_nightly_batch
+
+    future = Mock()
+    future.result.return_value = {
+        "tenant_id": "TENANT", "rows": 10, "details": [("job", 10, 0)],
+        "proc_names": ["dw"], "failed_jobs": [], "error": None,
+        "duration": 1, "status": "OK", "gateway_status": "NOT_CHECKED",
+        "refresh_error": "agendamento ainda ativo",
+    }
+    with (
+        patch("core.master_nightly.cleanup_old_logs", return_value=0),
+        patch("core.master_nightly.get_target_tenants", return_value=["TENANT"]),
+        patch("core.master_nightly.ProcessPoolExecutor") as pool,
+        patch("core.master_nightly.as_completed", return_value=[future]),
+        patch("core.master_nightly.check_pbi_secret_expiry", return_value=("OK", "")),
+        patch("core.master_nightly.send_telegram_text") as send,
+    ):
+        pool.return_value.__enter__.return_value.submit.return_value = future
+        run_nightly_batch()
+
+    message = send.call_args.args[0]
+    assert "ETL OK: 1" in message
+    assert "Refresh falhou: 1" in message
+    assert "agendamento ainda ativo" in message
+
+
+def test_invalid_grant_alert_precedes_final_report_without_wait():
     from core.master_nightly import run_nightly_batch
 
     results = [
@@ -488,7 +554,7 @@ def test_invalid_grant_alert_precedes_gateway_wait_and_final_report():
         patch("core.master_nightly.get_target_tenants", return_value=["BROKEN", "BROKEN", "HEALTHY"]),
         patch("core.master_nightly.ProcessPoolExecutor") as pool,
         patch("core.master_nightly.as_completed", return_value=futures),
-        patch("core.master_nightly._wait_until_2230", side_effect=lambda: events.append(("wait",))),
+        patch("core.master_nightly._wait_until_2230", side_effect=lambda: events.append(("wait",))) as wait,
         patch("core.master_nightly._recheck_gateways", side_effect=lambda items: items),
         patch("core.master_nightly.check_pbi_secret_expiry", return_value=("OK", "")),
         patch("core.master_nightly.send_telegram_text", side_effect=send),
@@ -496,13 +562,14 @@ def test_invalid_grant_alert_precedes_gateway_wait_and_final_report():
         pool.return_value.__enter__.return_value.submit.side_effect = futures
         run_nightly_batch()
 
-    assert [event[0] for event in events] == ["send", "wait", "send"]
+    assert [event[0] for event in events] == ["send", "send"]
+    wait.assert_not_called()
     assert "BROKEN" in events[0][1]
     assert "invalid_grant" in events[0][1]
     assert events[0][2] is None
-    assert "Ação pendente" in events[2][1]
-    assert "Pulados: 2" in events[2][1]
-    assert "Falhas: 0" in events[2][1]
+    assert "Ação pendente" in events[1][1]
+    assert "Pulados: 2" in events[1][1]
+    assert "ETL falhou: 0" in events[1][1]
 
 
 def test_invalid_grant_telegram_failure_does_not_stop_final_report():

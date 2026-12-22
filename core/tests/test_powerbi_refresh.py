@@ -1,4 +1,4 @@
-"""Refresh automático do modelo após uma carga manual completa."""
+"""Refresh automático do modelo após uma carga completa."""
 
 from unittest.mock import Mock, MagicMock, call
 
@@ -27,7 +27,7 @@ def configured(monkeypatch):
 
 
 def test_two_refreshes_confirm_and_import_gateway_status(configured, monkeypatch):
-    monkeypatch.setattr(refresh, "_ensure_two_refresh_slots", lambda *args: None)
+    monkeypatch.setattr(refresh, "_ensure_two_refresh_slots", lambda *args, **kwargs: None)
     logger = Mock()
     logger._get_pbi_token.return_value = "token"
     session = Mock()
@@ -37,7 +37,7 @@ def test_two_refreshes_confirm_and_import_gateway_status(configured, monkeypatch
     context.__enter__.return_value = session
     monkeypatch.setattr(refresh.requests, "Session", lambda: context)
 
-    refresh.refresh_after_manual_load(logger, 126)
+    refresh.refresh_after_successful_load(logger, 126)
 
     assert logger.update_gateway_status.call_args_list == [call(126, "PENDING"), call(126, "OK")]
     assert session.post.call_count == 2
@@ -46,7 +46,7 @@ def test_two_refreshes_confirm_and_import_gateway_status(configured, monkeypatch
 
 
 def test_failed_first_refresh_does_not_mark_gateway_ok(configured, monkeypatch):
-    monkeypatch.setattr(refresh, "_ensure_two_refresh_slots", lambda *args: None)
+    monkeypatch.setattr(refresh, "_ensure_two_refresh_slots", lambda *args, **kwargs: None)
     logger = Mock()
     logger._get_pbi_token.return_value = "token"
     session = Mock()
@@ -57,14 +57,14 @@ def test_failed_first_refresh_does_not_mark_gateway_ok(configured, monkeypatch):
     monkeypatch.setattr(refresh.requests, "Session", lambda: context)
 
     with pytest.raises(refresh.PowerBIRefreshFailed):
-        refresh.refresh_after_manual_load(logger, 126)
+        refresh.refresh_after_successful_load(logger, 126)
 
     assert logger.update_gateway_status.call_args_list == [call(126, "PENDING"), call(126, "FAILED")]
     assert session.post.call_count == 1
 
 
 def test_failed_second_refresh_preserves_first_confirmation(configured, monkeypatch):
-    monkeypatch.setattr(refresh, "_ensure_two_refresh_slots", lambda *args: None)
+    monkeypatch.setattr(refresh, "_ensure_two_refresh_slots", lambda *args, **kwargs: None)
     logger = Mock()
     logger._get_pbi_token.return_value = "token"
     session = Mock()
@@ -74,8 +74,8 @@ def test_failed_second_refresh_preserves_first_confirmation(configured, monkeypa
     context.__enter__.return_value = session
     monkeypatch.setattr(refresh.requests, "Session", lambda: context)
 
-    with pytest.raises(refresh.PowerBIRefreshFailed):
-        refresh.refresh_after_manual_load(logger, 126)
+    with pytest.raises(refresh.PowerBIModelSyncFailed):
+        refresh.refresh_after_successful_load(logger, 126)
 
     assert logger.update_gateway_status.call_args_list == [call(126, "PENDING"), call(126, "OK")]
 
@@ -84,7 +84,7 @@ def test_missing_configuration_skips_refresh(monkeypatch):
     monkeypatch.delenv("PBI_DATASET_ID", raising=False)
     logger = Mock()
     with pytest.raises(refresh.PowerBIRefreshError, match="PBI_DATASET_ID"):
-        refresh.refresh_after_manual_load(logger, 126)
+        refresh.refresh_after_successful_load(logger, 126)
     logger.update_gateway_status.assert_called_once_with(126, "NOT_CONFIGURED")
 
 
@@ -93,13 +93,47 @@ def test_shared_capacity_requires_two_available_slots():
     workspace = _response(200)
     workspace.json.return_value = {"isOnDedicatedCapacity": False}
     history = _response(200)
-    history.json.return_value = {"value": [{"startTime": None}] * 6}
+    history.json.return_value = {"value": [{"startTime": None}] * 5}
     session.get.side_effect = [workspace, history]
 
-    with pytest.raises(refresh.PowerBIRefreshError, match="menos de três vagas"):
+    with pytest.raises(refresh.PowerBIRefreshError, match="vagas insuficientes"):
         refresh._ensure_two_refresh_slots(session, {}, "workspace", "refreshes")
 
     session.post.assert_not_called()
+
+
+def test_nightly_refuses_active_scheduled_refresh():
+    session = Mock()
+    schedule = _response(200)
+    schedule.json.return_value = {"enabled": True}
+    session.get.return_value = schedule
+
+    with pytest.raises(refresh.PowerBIRefreshError, match="agendado") as error:
+        refresh._ensure_two_refresh_slots(
+            session, {}, "workspace", "https://api.powerbi.com/refreshes",
+            reserve_future_slots=0, require_schedule_disabled=True,
+        )
+
+    assert error.value.gateway_status == "NOT_CHECKED"
+    assert session.get.call_count == 1
+
+
+def test_nightly_uses_two_remaining_slots_when_schedule_disabled():
+    session = Mock()
+    schedule = _response(200)
+    schedule.json.return_value = {"enabled": False}
+    workspace = _response(200)
+    workspace.json.return_value = {"isOnDedicatedCapacity": False}
+    history = _response(200)
+    history.json.return_value = {"value": [{"startTime": None}] * 6}
+    session.get.side_effect = [schedule, workspace, history]
+
+    refresh._ensure_two_refresh_slots(
+        session, {}, "workspace", "https://api.powerbi.com/refreshes",
+        reserve_future_slots=0, require_schedule_disabled=True,
+    )
+
+    assert session.get.call_count == 3
 
 
 def test_refresh_timeout_never_reports_completed(monkeypatch):

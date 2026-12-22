@@ -28,6 +28,7 @@ from core.alerts import send_telegram_text
 from core.env import load_global_env, cleanup_old_logs
 from core.execution_logger import ExecutionLogger
 from core.powerbi.secret_monitor import check_pbi_secret_expiry
+from core.powerbi.refresh import PowerBIRefreshError, refresh_after_successful_load
 from core.errors.exceptions import InvalidGrantError
 
 # --- CONFIGURAÇÃO DE LOG ---
@@ -72,6 +73,7 @@ def _process_tenant(tenant_id: str) -> dict:
         status pode ser: "OK", "SKIP", "ERROR"
     """
     tenant_start = time.time()
+    engine = None
     execution_id = None
     execution_logger = None
     
@@ -143,15 +145,10 @@ def _process_tenant(tenant_id: str) -> dict:
         else:
             pipeline_status = "OK"
         
-        # --- Gateway Power BI: marca como PENDENTE (verificado às 22:30) ---
-        gateway_status = "PENDING"
-        if execution_logger and execution_id:
-            try:
-                execution_logger.update_gateway_status(execution_id, "PENDING")
-            except Exception as e:
-                log.warning(f"⚠️ Erro ao atualizar gateway para {tenant_id}: {e}")
-        
         # --- Finaliza log de execução ---
+        gateway_status = "NOT_CHECKED"
+        refresh_error = None
+        log_finished = False
         if execution_logger and execution_id:
             try:
                 metrics = {
@@ -162,8 +159,34 @@ def _process_tenant(tenant_id: str) -> dict:
                     "mensagem": None if pipeline_status == "OK" else str(failed_jobs[0]["error"]) if failed_jobs else None,
                 }
                 execution_logger.finish_execution(execution_id, pipeline_status, metrics)
+                execution_logger.update_gateway_status(execution_id, "NOT_CHECKED")
+                log_finished = True
             except Exception as e:
                 log.warning(f"⚠️ Erro ao finalizar ExecutionLogger para {tenant_id}: {e}")
+
+        # O refresh por API só começa após STG e DW terminarem sem falhas.
+        if pipeline_status == "OK":
+            if log_finished:
+                try:
+                    refresh_after_successful_load(
+                        execution_logger, execution_id,
+                        reserve_future_slots=0,
+                        require_schedule_disabled=True,
+                    )
+                    gateway_status = "OK"
+                except PowerBIRefreshError as exc:
+                    gateway_status = exc.gateway_status
+                    refresh_error = str(exc)
+                    log.error("Refresh Power BI não concluído para %s: %s", tenant_id, exc)
+                except Exception as exc:
+                    gateway_status = "API_ERROR"
+                    refresh_error = str(exc)
+                    log.exception("Erro inesperado no refresh Power BI de %s", tenant_id)
+            else:
+                refresh_error = "Log da execução indisponível; refresh não solicitado"
+                log.error("%s: %s", tenant_id, refresh_error)
+
+        duration = time.time() - tenant_start
         
         return {
             "tenant_id": tenant_id,
@@ -176,6 +199,7 @@ def _process_tenant(tenant_id: str) -> dict:
             "duration": duration,
             "status": pipeline_status,
             "gateway_status": gateway_status,
+            "refresh_error": refresh_error,
         }
     except Exception as e:
         duration = time.time() - tenant_start
@@ -199,6 +223,9 @@ def _process_tenant(tenant_id: str) -> dict:
             "status": "ERROR",
             "gateway_status": "NOT_CHECKED",
         }
+    finally:
+        if engine is not None:
+            engine.dispose()
 
 
 def get_target_tenants() -> list:
@@ -249,6 +276,7 @@ def _format_gateway_status(status: str) -> str:
         "API_ERROR": "⚠️ Erro na API",
         "NO_REFRESH_HISTORY": "📭 Sem histórico",
         "NO_REFRESH_TODAY": "📭 Sem refresh hoje",
+        "MODEL_SYNC_FAILED": "⚠️ Dados atualizados; status não sincronizado no modelo",
     }
     return status_map.get(status, f"❓ {status}")
 
@@ -438,14 +466,8 @@ def run_nightly_batch():
                 _send_invalid_grant_alert(tenant_id, latest.get("status", "ERROR"))
 
     # --- MONTAGEM DO RELATÓRIO ---
-    global_stats = {"success": 0, "failure": 0, "skipped": 0, "total_rows": 0}
+    global_stats = {"success": 0, "failure": 0, "refresh_failure": 0, "skipped": 0, "total_rows": 0}
     report_blocks = []
-
-    # --- ESPERA ATÉ 22:30 PARA VERIFICAR GATEWAY ---
-    _wait_until_2230()
-
-    # --- RE-VERIFICA GATEWAY PARA CADA TENANT ---
-    results = _recheck_gateways(results)
 
     # Verifica uma vez o segredo global, sem repetir consulta por tenant.
     secret_status, secret_notice = check_pbi_secret_expiry()
@@ -478,10 +500,10 @@ def run_nightly_batch():
                 block += "\n🚨 *Ação pendente:* reautorizar OAuth2"
             report_blocks.append(block)
 
-        elif status == "ERROR" or r["rows"] == -1:
+        elif status in ("ERROR", "PARTIAL") or r["rows"] == -1:
             # --- CASO DE ERRO ---
             global_stats["failure"] += 1
-            error_msg = r["error"] or "Erro desconhecido"
+            error_msg = r["error"] or ("Carga parcial; Power BI não atualizado" if status == "PARTIAL" else "Erro desconhecido")
             gateway_status = r.get("gateway_status", "NOT_CHECKED")
             log.error(f"❌ Falha em {tenant_id}: {error_msg}")
             
@@ -503,6 +525,8 @@ def run_nightly_batch():
             global_stats["success"] += 1
             global_stats["total_rows"] += r["rows"]
             gateway_status = r.get("gateway_status", "NOT_CHECKED")
+            if r.get("refresh_error"):
+                global_stats["refresh_failure"] += 1
             log.info(f"✅ Sucesso em {tenant_id}: {r['rows']} linhas")
 
             details = r["details"]
@@ -558,18 +582,20 @@ def run_nightly_batch():
                 f"{procs_str}"
                 f"\n🔌 *Gateway Power BI:* {gateway_str}"
             )
+            if r.get("refresh_error"):
+                block += f"\n⚠️ *Refresh não confirmado:* {r['refresh_error']}"
             report_blocks.append(block)
 
     # --- MONTAGEM DA MENSAGEM FINAL ---
     total_duration = format_duration(time.time() - start_time)
-    header_icon = "⚠️" if global_stats["failure"] > 0 or alerted_tenants else "📊"
+    header_icon = "⚠️" if global_stats["failure"] > 0 or global_stats["refresh_failure"] > 0 or alerted_tenants else "📊"
     
     skipped_str = f" | ⏭️ Pulados: {global_stats['skipped']}" if global_stats["skipped"] > 0 else ""
     
     final_msg = (
         f"{header_icon} *RELATÓRIO DE CARGA: {batch_date}*\n"
         f"⏱️ Tempo Total: {total_duration}\n"
-        f"🏁 Sucessos: {global_stats['success']} | ❌ Falhas: {global_stats['failure']}{skipped_str}\n"
+        f"🏁 ETL OK: {global_stats['success']} | ❌ ETL falhou: {global_stats['failure']} | ⚠️ Refresh falhou: {global_stats['refresh_failure']}{skipped_str}\n"
         f"📉 Linhas Totais: {global_stats['total_rows']}\n\n"
         f"━━━━━━━━━━━━━━━━\n"
     )

@@ -1080,8 +1080,8 @@ def run_manual_tenant_pipeline(
         execution_logger.finish_execution(execution_id, status, metrics)
         execution_logger.update_gateway_status(execution_id, "NOT_CHECKED")
         if status == "OK":
-            from core.powerbi.refresh import refresh_after_manual_load
-            refresh_after_manual_load(execution_logger, execution_id)
+            from core.powerbi.refresh import refresh_after_successful_load
+            refresh_after_successful_load(execution_logger, execution_id)
         log.info("Carga manual de %s registrada: IdLogExecucao=%s, Status=%s", tenant_id, execution_id, status)
         return rows, details, proc_names, failed_jobs
     finally:

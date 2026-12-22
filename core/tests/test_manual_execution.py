@@ -39,7 +39,7 @@ def test_full_manual_run_records_result(
         refresh_calls.append(execution_id)
         logger.update_gateway_status(execution_id, "OK")
 
-    monkeypatch.setattr(refresh, "refresh_after_manual_load", fake_refresh)
+    monkeypatch.setattr(refresh, "refresh_after_successful_load", fake_refresh)
 
     assert main.run_manual_tenant_pipeline("TEST") == result
 
@@ -91,7 +91,7 @@ def test_refresh_error_keeps_etl_result_and_unconfirmed_gateway(execution_db, mo
     def fail_refresh(logger, execution_id):
         raise refresh.PowerBIRefreshError("cota indisponível")
 
-    monkeypatch.setattr(refresh, "refresh_after_manual_load", fail_refresh)
+    monkeypatch.setattr(refresh, "refresh_after_successful_load", fail_refresh)
     with pytest.raises(refresh.PowerBIRefreshError, match="cota indisponível"):
         main.run_manual_tenant_pipeline("TEST")
 

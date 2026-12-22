@@ -131,6 +131,8 @@ O arquivo principal de orquestração aceita os seguintes argumentos via linha d
     ```bash
     python -m core.master_nightly
     ```
+
+    Após STG e DW terminarem sem falhas, o orquestrador solicita dois refreshes do modelo semântico pela API, confirma o resultado e envia o relatório Telegram. Não há mais espera fixa até 22h30. Antes do teste, desative o refresh agendado das 22h no Power BI; enquanto ele estiver ativo, o disparo noturno por API é bloqueado para evitar duplicidade. O agendamento Windows do ETL deve permanecer ativo.
 ### 🎯 Execuções Específicas e Modelação
 
 - **Rodar APENAS um Job específico:**

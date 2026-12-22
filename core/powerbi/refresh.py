@@ -1,4 +1,4 @@
-"""Refresh do modelo semântico após uma carga manual completa."""
+"""Refresh do modelo semântico após uma carga completa."""
 
 import logging
 import os
@@ -14,13 +14,44 @@ log = logging.getLogger(__name__)
 class PowerBIRefreshError(RuntimeError):
     """A solicitação ou o acompanhamento do refresh falhou."""
 
+    def __init__(self, message, gateway_status="API_ERROR"):
+        super().__init__(message)
+        self.gateway_status = gateway_status
+
 
 class PowerBIRefreshFailed(PowerBIRefreshError):
     """O Power BI concluiu o refresh com falha."""
 
+    def __init__(self, message):
+        super().__init__(message, gateway_status="FAILED")
 
-def _ensure_two_refresh_slots(session, headers, workspace_id, base_url):
-    """Deixa espaço para dois refreshes manuais e um agendado."""
+
+class PowerBIModelSyncFailed(PowerBIRefreshError):
+    """O primeiro refresh concluiu, mas o status não entrou no modelo."""
+
+    def __init__(self, message):
+        super().__init__(message, gateway_status="MODEL_SYNC_FAILED")
+
+
+def _ensure_two_refresh_slots(
+    session, headers, workspace_id, base_url,
+    reserve_future_slots=2, require_schedule_disabled=False,
+):
+    """Confere o agendamento e a margem para dois refreshes completos."""
+    if require_schedule_disabled:
+        schedule_url = base_url.removesuffix("/refreshes") + "/refreshSchedule"
+        schedule = session.get(schedule_url, headers=headers, timeout=30)
+        if schedule.status_code != 200:
+            raise PowerBIRefreshError(
+                f"Falha ao consultar agendamento Power BI: HTTP {schedule.status_code}",
+                gateway_status="NOT_CHECKED",
+            )
+        if schedule.json().get("enabled"):
+            raise PowerBIRefreshError(
+                "Refresh agendado do Power BI ainda está ativo; desative-o antes do disparo noturno por API",
+                gateway_status="NOT_CHECKED",
+            )
+
     workspace = session.get(
         f"https://api.powerbi.com/v1.0/myorg/groups/{workspace_id}",
         headers=headers, timeout=30,
@@ -49,9 +80,10 @@ def _ensure_two_refresh_slots(session, headers, workspace_id, base_url):
             continue
         if started_at >= cutoff:
             recent += 1
-    if recent > 5:
+    if recent + 2 + reserve_future_slots > 8:
         raise PowerBIRefreshError(
-            "Capacidade compartilhada: menos de três vagas de refresh na janela conservadora de 24h"
+            "Capacidade compartilhada: vagas insuficientes para dois refreshes e a reserva futura",
+            gateway_status="NOT_CHECKED",
         )
 
 
@@ -86,7 +118,10 @@ def _request_and_wait(session, base_url, headers, timeout_seconds, poll_seconds)
         time.sleep(poll_seconds)
 
 
-def refresh_after_manual_load(execution_logger, execution_id):
+def refresh_after_successful_load(
+    execution_logger, execution_id, *, reserve_future_slots=2,
+    require_schedule_disabled=False,
+):
     """Confirma o refresh e sincroniza o StatusGateway no modelo Import.
 
     O primeiro refresh importa os dados da carga. Após ele concluir, o status
@@ -99,7 +134,10 @@ def refresh_after_manual_load(execution_logger, execution_id):
     missing = [name for name in required if not os.getenv(name)]
     if missing:
         execution_logger.update_gateway_status(execution_id, "NOT_CONFIGURED")
-        raise PowerBIRefreshError(f"Configuração Power BI incompleta: {', '.join(missing)}")
+        raise PowerBIRefreshError(
+            f"Configuração Power BI incompleta: {', '.join(missing)}",
+            gateway_status="NOT_CONFIGURED",
+        )
 
     token = execution_logger._get_pbi_token(
         os.environ["PBI_CLIENT_ID"], os.environ["PBI_CLIENT_SECRET"], os.environ["PBI_TENANT_ID"]
@@ -117,9 +155,15 @@ def refresh_after_manual_load(execution_logger, execution_id):
     poll_seconds = max(1, int(os.getenv("PBI_REFRESH_POLL_SECONDS", "15")))
 
     with requests.Session() as session:
-        _ensure_two_refresh_slots(
-            session, headers, os.environ["PBI_WORKSPACE_ID"], base_url
-        )
+        try:
+            _ensure_two_refresh_slots(
+                session, headers, os.environ["PBI_WORKSPACE_ID"], base_url,
+                reserve_future_slots=reserve_future_slots,
+                require_schedule_disabled=require_schedule_disabled,
+            )
+        except PowerBIRefreshError as exc:
+            execution_logger.update_gateway_status(execution_id, exc.gateway_status)
+            raise
         execution_logger.update_gateway_status(execution_id, "PENDING")
         try:
             _request_and_wait(session, base_url, headers, timeout_seconds, poll_seconds)
@@ -133,6 +177,11 @@ def refresh_after_manual_load(execution_logger, execution_id):
         execution_logger.update_gateway_status(execution_id, "OK")
         # A tabela de log está em modo Import: o status OK só entra no modelo
         # depois de outro refresh. Uma falha aqui mantém o OK do primeiro
-        # refresh, mas deve fazer o comando manual falhar visivelmente.
-        _request_and_wait(session, base_url, headers, timeout_seconds, poll_seconds)
+        # refresh, mas deve informar a falha da sincronização.
+        try:
+            _request_and_wait(session, base_url, headers, timeout_seconds, poll_seconds)
+        except Exception as exc:
+            raise PowerBIModelSyncFailed(
+                "O refresh de dados concluiu, mas a sincronização do StatusGateway no modelo falhou"
+            ) from exc
         log.info("StatusGateway=OK sincronizado no modelo Power BI para execução %s", execution_id)
