@@ -548,6 +548,31 @@ class TestExecuteLoad:
         assert "DELETE FROM" in delete_call[0][0].text
         assert "STR_TO_DATE" in delete_call[0][0].text
 
+    def test_mysql_merge_uses_transaction_safe_temporary_table(self):
+        """DDL da tabela de apoio não deve confirmar o DELETE do período no MySQL."""
+        dm, _, mock_strategy = _make_datamat_with_mock_strategy()
+        dm.dialect = "mysql"
+        df = pd.DataFrame({"ID": [1], "Val": ["a"]})
+        job = _make_job()
+        job._delete_period = {
+            "date_col": "Data", "start_date": "2024-01-01", "date_format": "%Y-%m-%d"
+        }
+        mapping = _make_mapping()
+        conn = Mock()
+        mock_strategy.execute_merge.return_value = (1, 0)
+
+        with (
+            patch.object(dm, "_coerce_df_types_from_db_schema", return_value=df),
+            patch.object(pd.DataFrame, "to_sql") as to_sql,
+        ):
+            assert dm._execute_load(df, job, mapping, "TestJob", "testdb", conn) == (1, 0)
+
+        statements = [call.args[0].text for call in conn.execute.call_args_list]
+        assert statements[0].startswith("DELETE FROM")
+        assert statements[1].startswith("CREATE TEMPORARY TABLE")
+        assert statements[-1].startswith("DROP TEMPORARY TABLE")
+        assert to_sql.call_args.kwargs["if_exists"] == "append"
+
     def test_line_number_parent_col_delete(self):
         """line_number_parent_col: DELETE por IDs pais."""
         dm, _, mock_strategy = _make_datamat_with_mock_strategy()

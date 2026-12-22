@@ -568,8 +568,17 @@ class DataMat:
         
         try:
             df_coerced = self._coerce_df_types_from_db_schema(df, table, schema, conn, job_name)
-            
-            df_coerced.to_sql(temp_table_name_base, conn, if_exists='replace', index=False, schema='tempdb' if self.dialect == 'mssql' else None)
+
+            if self.dialect == 'mysql':
+                # DDL de tabela comum confirma a transação no MySQL e deixaria
+                # os DELETEs acima sem rollback caso o MERGE falhe.
+                conn.execute(text(f"CREATE TEMPORARY TABLE `{temp_table_name}` LIKE `{schema}`.`{table}`"))
+                df_coerced.to_sql(temp_table_name_base, conn, if_exists='append', index=False)
+            else:
+                df_coerced.to_sql(
+                    temp_table_name_base, conn, if_exists='replace', index=False,
+                    schema='tempdb' if self.dialect == 'mssql' else None
+                )
             
             merge_mode = getattr(job_config, 'merge_mode', 'legacy')
             self.log.info(f"[{job_name}] Executando MERGE via estratégia '{self.strategy.__class__.__name__}' (Modo: {merge_mode}).")
@@ -592,7 +601,10 @@ class DataMat:
             raise DataLoadError(detailed_error_message) from e
             
         finally:
-            conn.execute(text(f"DROP TABLE IF EXISTS {temp_table_name};"))
+            if self.dialect == 'mysql':
+                conn.execute(text(f"DROP TEMPORARY TABLE IF EXISTS `{temp_table_name}`"))
+            else:
+                conn.execute(text(f"DROP TABLE IF EXISTS {temp_table_name};"))
 
 
     def _append_to_db(self, df: pd.DataFrame, table_name: str, schema: Optional[str], conn=None) -> Tuple[int, int]:
