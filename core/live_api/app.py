@@ -3,7 +3,7 @@ from __future__ import annotations
 import hmac
 import os
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field, model_validator
 
 from core.env import load_global_env
@@ -52,6 +52,10 @@ class PageRequest(ExecuteRequest):
 @app.get("/health")
 def health():
     return {"status": "ok", "live_sql_version": 3}
+
+@app.head("/health")
+def health_head():
+    return Response(status_code=200)
 
 
 @app.post("/v1/openapi/preview")
