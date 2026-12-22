@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from sqlalchemy import create_engine, text
 
 from core import main
+from core.powerbi import refresh
 from core.tests.test_execution_logger import _setup_table
 
 
@@ -32,6 +33,13 @@ def test_full_manual_run_records_result(
     execution_db, monkeypatch, result, expected_status, jobs, successes, failures, procedures
 ):
     monkeypatch.setattr(main, "run_tenant_pipeline", lambda **kwargs: result)
+    refresh_calls = []
+
+    def fake_refresh(logger, execution_id):
+        refresh_calls.append(execution_id)
+        logger.update_gateway_status(execution_id, "OK")
+
+    monkeypatch.setattr(refresh, "refresh_after_manual_load", fake_refresh)
 
     assert main.run_manual_tenant_pipeline("TEST") == result
 
@@ -44,8 +52,10 @@ def test_full_manual_run_records_result(
     assert tenant == "TEST" and started and finished
     assert origin == "MANUAL"
     assert (status, gateway, n_jobs, n_success, n_failure, n_procs) == (
-        expected_status, "NOT_CHECKED", jobs, successes, failures, procedures
+        expected_status, "OK" if expected_status == "OK" else "NOT_CHECKED",
+        jobs, successes, failures, procedures
     )
+    assert len(refresh_calls) == (1 if expected_status == "OK" else 0)
 
 
 @pytest.mark.parametrize("options", [
@@ -72,6 +82,24 @@ def test_unhandled_exception_is_recorded(execution_db, monkeypatch):
     with execution_db.connect() as conn:
         row = conn.execute(text("SELECT StatusExecucao, DataFim FROM tbInfra_LogCargaExecucao")).one()
     assert row[0] == "ERROR" and row[1]
+
+
+def test_refresh_error_keeps_etl_result_and_unconfirmed_gateway(execution_db, monkeypatch):
+    result = (12, [("job_a", 12)], ["dw"], [])
+    monkeypatch.setattr(main, "run_tenant_pipeline", lambda **kwargs: result)
+
+    def fail_refresh(logger, execution_id):
+        raise refresh.PowerBIRefreshError("cota indisponível")
+
+    monkeypatch.setattr(refresh, "refresh_after_manual_load", fail_refresh)
+    with pytest.raises(refresh.PowerBIRefreshError, match="cota indisponível"):
+        main.run_manual_tenant_pipeline("TEST")
+
+    with execution_db.connect() as conn:
+        row = conn.execute(text(
+            "SELECT StatusExecucao, StatusGateway FROM tbInfra_LogCargaExecucao"
+        )).one()
+    assert row == ("OK", "NOT_CHECKED")
 
 
 def test_failed_dw_procedure_cannot_report_success(monkeypatch):

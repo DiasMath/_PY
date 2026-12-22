@@ -109,10 +109,10 @@ O arquivo principal de orquestração aceita os seguintes argumentos via linha d
     python -m core.main LOJAJUNTOS
 
     # Carga manual completa: registra início, fim, status e OrigemExecucao=MANUAL.
-    # StatusGateway fica NOT_CHECKED até confirmação manual do refresh Power BI.
+    # Após ETL/DW OK, solicita e confirma automaticamente o refresh Power BI.
     ```
 
-    Depois da carga, confirme no histórico do modelo semântico um refresh `Completed` posterior ao fim do ETL. Atualize `StatusGateway` para `OK` apenas na linha dessa carga manual e faça outro refresh para o modelo Import ler o novo status. O SQL e as verificações estão em `Documentação/Doc_CargaMadrugada.md`, seção **Após uma carga manual completa (LOJAJUNTOS)**. Sem esses passos, `[Motor | IdTempo Ultima Carga]` pode continuar na carga anterior.
+    O CLI aguarda o primeiro refresh, marca `StatusGateway=OK` apenas após `Completed` e solicita um segundo refresh para o modelo Import ler essa confirmação. Se a API ou o refresh falhar, o comando retorna erro; consulte o procedimento de recuperação em `Documentação/Doc_CargaMadrugada.md`, seção **Recuperação caso o refresh automático não termine**. Em capacidade compartilhada, dois refreshes consomem parte do limite diário de oito solicitações, inclusive as agendadas.
 
 - **Rodar o pipeline COMPLETO para MÚLTIPLOS clientes:**
 
