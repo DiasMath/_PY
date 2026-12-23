@@ -1,5 +1,6 @@
 """Refresh automático do modelo após uma carga completa."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, MagicMock, call
 
 import pytest
@@ -155,3 +156,53 @@ def test_post_rejection_does_not_poll():
         refresh._request_and_wait(session, "refreshes", {}, 1, 1)
 
     session.get.assert_not_called()
+
+
+def test_location_id_is_used_when_request_header_is_invalid():
+    session = Mock()
+    response = _response(202)
+    response.headers = {
+        "x-ms-request-id": "correlation-not-a-refresh-id",
+        "Location": f"https://api.powerbi.com/refreshes/{REFRESH_ID_1}?source=api",
+    }
+    session.post.return_value = response
+    session.get.return_value = _response(200, "Completed")
+
+    assert refresh._request_and_wait(session, "refreshes", {}, 30, 1) == REFRESH_ID_1
+    session.get.assert_called_once_with(f"refreshes/{REFRESH_ID_1}", headers={}, timeout=30)
+
+
+def test_accepted_refresh_without_headers_is_recovered_from_history():
+    session = Mock()
+    session.post.return_value = _response(202)
+    history = _response(200)
+    history.json.return_value = {"value": [
+        {"refreshType": "OnDemand", "startTime": datetime.now(timezone.utc).isoformat(),
+         "requestId": REFRESH_ID_2},
+        {"refreshType": "ViaApi", "startTime": datetime.now(timezone.utc).isoformat(),
+         "requestId": REFRESH_ID_1},
+        {"refreshType": "ViaApi", "startTime": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+         "requestId": REFRESH_ID_2},
+    ]}
+    session.get.side_effect = [history, _response(200, "Completed")]
+
+    assert refresh._request_and_wait(session, "refreshes", {}, 30, 1) == REFRESH_ID_1
+    assert session.post.call_count == 1
+    assert session.get.call_args_list[0].args == ("refreshes",)
+    assert session.get.call_args_list[1].args == (f"refreshes/{REFRESH_ID_1}",)
+
+
+def test_missing_headers_do_not_guess_between_simultaneous_refreshes():
+    session = Mock()
+    session.post.return_value = _response(202)
+    history = _response(200)
+    history.json.return_value = {"value": [
+        {"refreshType": "ViaApi", "startTime": datetime.now(timezone.utc).isoformat(),
+         "requestId": request_id}
+        for request_id in (REFRESH_ID_1, REFRESH_ID_2)
+    ]}
+    session.get.return_value = history
+
+    with pytest.raises(refresh.PowerBIRefreshError, match="solicitações simultâneas"):
+        refresh._request_and_wait(session, "refreshes", {}, 30, 1)
+    assert session.post.call_count == 1

@@ -4,6 +4,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import requests
@@ -87,22 +88,74 @@ def _ensure_two_refresh_slots(
         )
 
 
+def _valid_refresh_id(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    candidate = urlsplit(value).path.rstrip("/").rsplit("/", 1)[-1]
+    try:
+        return str(UUID(candidate))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _recover_refresh_id_from_history(session, base_url, headers, requested_at, deadline, poll_seconds):
+    """Localiza um refresh aceito quando o POST não traz um ID utilizável."""
+    discovery_deadline = min(deadline, time.monotonic() + 60)
+    while True:
+        history = session.get(base_url, headers=headers, params={"$top": 10}, timeout=30)
+        if history.status_code != 200:
+            raise PowerBIRefreshError(f"Power BI aceitou o refresh, mas o histórico retornou HTTP {history.status_code}")
+
+        candidates = set()
+        for item in history.json().get("value", []):
+            if item.get("refreshType") != "ViaApi":
+                continue
+            started = item.get("startTime")
+            try:
+                started_at = datetime.fromisoformat(started.replace("Z", "+00:00"))
+                if started_at.tzinfo is None:
+                    started_at = started_at.replace(tzinfo=timezone.utc)
+            except (AttributeError, ValueError, TypeError):
+                continue
+            if started_at < requested_at - timedelta(seconds=10):
+                continue
+            request_id = _valid_refresh_id(item.get("requestId"))
+            if request_id:
+                candidates.add(request_id)
+
+        if len(candidates) == 1:
+            request_id = candidates.pop()
+            log.warning("ID do refresh recuperado pelo histórico do Power BI: %s", request_id)
+            return request_id
+        if len(candidates) > 1:
+            raise PowerBIRefreshError("Power BI aceitou o refresh, mas o histórico contém solicitações simultâneas")
+        if time.monotonic() >= discovery_deadline:
+            raise PowerBIRefreshError("Power BI aceitou o refresh, mas não foi possível localizar seu ID no histórico")
+        time.sleep(poll_seconds)
+
+
 def _request_and_wait(session, base_url, headers, timeout_seconds, poll_seconds):
+    requested_at = datetime.now(timezone.utc)
     response = session.post(
         base_url, headers=headers, json={"notifyOption": "NoNotification"}, timeout=30
     )
     if response.status_code != 202:
         raise PowerBIRefreshError(f"Power BI recusou o refresh: HTTP {response.status_code}")
 
-    request_id = response.headers.get("x-ms-request-id")
-    if not request_id:
-        request_id = response.headers.get("Location", "").rstrip("/").rsplit("/", 1)[-1]
-    try:
-        request_id = str(UUID(request_id))
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise PowerBIRefreshError("Power BI não retornou um ID de refresh válido") from exc
-
     deadline = time.monotonic() + timeout_seconds
+    request_id = (
+        _valid_refresh_id(response.headers.get("Location"))
+        or _valid_refresh_id(response.headers.get("x-ms-request-id"))
+    )
+    if not request_id:
+        log.warning(
+            "Refresh aceito sem ID utilizável nos headers (Location=%s, x-ms-request-id=%s); consultando histórico.",
+            bool(response.headers.get("Location")), bool(response.headers.get("x-ms-request-id")),
+        )
+        request_id = _recover_refresh_id_from_history(
+            session, base_url, headers, requested_at, deadline, poll_seconds
+        )
+
     while True:
         result = session.get(f"{base_url}/{request_id}", headers=headers, timeout=30)
         if result.status_code not in (200, 202):
