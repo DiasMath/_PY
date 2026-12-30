@@ -29,8 +29,15 @@ do Portal. Os jobs ETL existentes não são iniciados por esse serviço.
 
 ## Render
 
-O serviço `datamat-live-api` foi criado manualmente a partir da URL pública de
-`DiasMath/_PY`, branch `main`, no plano **Free**. Não foi instalado um Blueprint:
+Na verificação de 30/12/2026, o serviço da conta
+`matheusdiassandes@outlook.com` estava suspenso por esgotar a cota gratuita.
+O backend foi recriado na conta
+`sandesdiasmatheus@gmail.com`; o serviço antigo continua suspenso e não deve
+ser usado como destino do Portal. A chave interna e as credenciais OAuth do
+Drive foram mantidas para preservar o acesso aos dados cifrados existentes.
+
+O serviço `datamat-live-api-sandes` foi criado manualmente a partir da URL
+pública de `DiasMath/_PY`, branch `main`, no plano **Free**. Não foi instalado um Blueprint:
 `render.yaml` permanece como referência versionada para a configuração. Isso
 evita que uma mudança futura no arquivo altere automaticamente o plano do
 serviço. A integração GitHub não foi ampliada para o repositório `_PY`.
@@ -49,30 +56,32 @@ serviço. A integração GitHub não foi ampliada para o repositório `_PY`.
 - Auto-Deploy: Off. Para publicar um novo commit de `main`, abra o serviço na
   Render e use **Manual Deploy** após revisar o commit.
 
-O serviço está em `https://datamat-live-api.onrender.com`. `/health` respondeu
-`{"status":"ok","live_sql_version":3}` e `/v1/sources` sem os cabeçalhos
-internos recusou acesso. Confira novamente após cada deploy manual.
+O serviço está em `https://datamat-live-api-sandes.onrender.com`. `/health`
+respondeu `{"status":"ok","live_sql_version":3}`. Uma chamada autenticada a
+`/v1/sources` respondeu HTTP 200 e consultou o armazenamento no Drive para um
+usuário de teste sem fontes. Confira novamente após cada deploy manual.
 
 O endereço `/health` é público para monitoramento. As rotas `/v1/*` exigem
 `X-Live-API-Key` e `X-Live-User`. Não exponha a chave interna no navegador.
 
-No cronjob.org, use `HEAD https://datamat-live-api.onrender.com/health` para
-acordar o serviço no plano Free. A página temporária de inicialização da Render
+No cronjob.org, use `HEAD https://datamat-live-api-sandes.onrender.com/health`
+para acordar o serviço no plano Free. A página temporária de inicialização da Render
 pode exceder o limite de resposta do cronjob.org com `GET`. O endpoint aceita
 `HEAD` com HTTP 200 e corpo vazio; o `GET` continua disponível para o health
 check da Render. Após publicar a mudança, execute um teste no cronjob.org e
 confirme o status antes de habilitar o agendamento.
+O job existente (ID `8979192`) teve a URL alterada e permanece desativado.
 
 ## Vercel
 
 No projeto do Portal, configure as variáveis de ambiente **Production**:
 
-- `LIVE_API_URL=https://datamat-live-api.onrender.com` (sem barra final)
+- `LIVE_API_URL=https://datamat-live-api-sandes.onrender.com` (sem barra final)
 - `LIVE_API_INTERNAL_KEY` com o mesmo valor configurado na Render
 
-As duas variáveis foram salvas como **Secret** em **Production** e aplicadas por
-um novo deploy de `prod`. Elas são usadas somente pelas rotas servidoras do
-Next.js; não use o prefixo `NEXT_PUBLIC_`.
+As duas variáveis estão salvas como **Secret** em **Production**. A URL nova foi
+aplicada por um novo deploy de produção em 30/12/2026. Elas são usadas somente
+pelas rotas servidoras do Next.js; não use o prefixo `NEXT_PUBLIC_`.
 
 ## Dados e credenciais locais
 
